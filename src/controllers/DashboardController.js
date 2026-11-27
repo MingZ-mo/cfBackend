@@ -1,20 +1,25 @@
 // Controller Dashboard — xử lý request/response cho các API thống kê
 import DashboardService from "../services/DashboardService.js";
 
+function formatLocalDateTime(date) {
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+}
+
 /**
- * Helper: lấy khoảng ngày mặc định 30 ngày gần nhất
+ * Helper: lấy khoảng ngày mặc định 30 ngày gần nhất theo giờ địa phương
  */
 function getDateRange(query) {
   const to = query.to
-    ? new Date(query.to + "T23:59:59")
+    ? new Date(`${query.to}T23:59:59`)
     : new Date();
   const from = query.from
-    ? new Date(query.from + "T00:00:00")
+    ? new Date(`${query.from}T00:00:00`)
     : new Date(to.getTime() - 30 * 24 * 60 * 60 * 1000);
 
   return {
-    from: from.toISOString().slice(0, 19).replace("T", " "),
-    to: to.toISOString().slice(0, 19).replace("T", " "),
+    from: formatLocalDateTime(from),
+    to: formatLocalDateTime(to),
   };
 }
 

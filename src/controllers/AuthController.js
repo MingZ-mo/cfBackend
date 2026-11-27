@@ -1,5 +1,9 @@
 import { validationResult } from "express-validator";
 import * as AuthService from "../services/AuthService.js";
+import {
+  recordLoginFailure,
+  resetLoginFailures,
+} from "../middlewares/rateLimiter.js";
 
 /**
  * Extract device info từ request
@@ -64,6 +68,7 @@ export async function login(req, res, next) {
     const deviceInfo = getDeviceInfo(req);
 
     const result = await AuthService.login(email, password, deviceInfo);
+    resetLoginFailures(req, email);
 
     res.json({
       success: true,
@@ -71,7 +76,8 @@ export async function login(req, res, next) {
       data: result,
     });
   } catch (error) {
-    res.status(401).json({
+    recordLoginFailure(req, req.body?.email);
+    res.status(error.statusCode || 401).json({
       success: false,
       error: "Đăng nhập thất bại",
       message: error.message,
@@ -242,7 +248,12 @@ export async function changeMyPassword(req, res, next) {
     const userId = req.user.id;
     const { currentPassword, newPassword } = req.body;
 
-    await AuthService.changePassword(userId, currentPassword, newPassword);
+    await AuthService.changePassword(
+      userId,
+      currentPassword,
+      newPassword,
+      req.user.jti,
+    );
 
     res.json({
       success: true,
@@ -333,7 +344,6 @@ export async function forgotPassword(req, res, next) {
     res.json({
       success: true,
       message: result.message,
-      hint: result.hint,
     });
   } catch (error) {
     res.status(400).json({

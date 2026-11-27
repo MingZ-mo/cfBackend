@@ -46,11 +46,6 @@ export const registerValidation = [
     .isURL()
     .withMessage("Avatar URL không hợp lệ"),
 
-  body("roleId")
-    .optional({ nullable: true })
-    .isInt({ min: 1 })
-    .withMessage("Role ID không hợp lệ"),
-
   body("address")
     .optional({ nullable: true })
     .trim()

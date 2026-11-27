@@ -13,6 +13,8 @@ export async function getReceiptById(req, res, next) {
   try {
     const receipt = await ReceiptService.getReceiptById(
       parseInt(req.params.id),
+      req.user.id,
+      req.user.role.code,
     );
     res.json({ data: receipt });
   } catch (error) {

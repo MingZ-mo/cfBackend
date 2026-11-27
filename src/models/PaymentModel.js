@@ -122,6 +122,17 @@ export async function createEwalletDetails(conn, paymentId, data) {
     );
     return;
   }
+
+  await conn.query(
+    `INSERT INTO payment_ewallet_details (payment_id, provider, transaction_id, response_code)
+     VALUES (?, ?, ?, ?)`,
+    [
+      paymentId,
+      data.provider,
+      data.transactionId || null,
+      data.responseCode || null,
+    ],
+  );
 }
 /**
  * Tạo bank transfer details (trong transaction)

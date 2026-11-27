@@ -1,4 +1,5 @@
 import * as ReceiptModel from "../models/ReceiptModel.js";
+import * as PaymentModel from "../models/PaymentModel.js";
 
 // ============================================
 // Service xử lý logic nghiệp vụ biên nhận
@@ -7,15 +8,26 @@ import * as ReceiptModel from "../models/ReceiptModel.js";
 // ============================================
 
 /**
- * Lấy receipt theo id
+ * Lấy receipt theo id (kiểm tra quyền truy cập)
  */
-export async function getReceiptById(id) {
+export async function getReceiptById(id, userId = null, roleCode = null) {
   const receipt = await ReceiptModel.getById(id);
   if (!receipt) {
     const error = new Error("Không tìm thấy biên nhận");
     error.statusCode = 404;
     throw error;
   }
+
+  if (
+    roleCode !== "ADMIN" &&
+    roleCode !== "SALE" &&
+    receipt.order_user_id !== userId
+  ) {
+    const error = new Error("Bạn không có quyền xem biên nhận này");
+    error.statusCode = 403;
+    throw error;
+  }
+
   return formatReceiptResponse(receipt);
 }
 
@@ -23,14 +35,24 @@ export async function getReceiptById(id) {
  * Lấy receipt theo order_id (kiểm tra quyền)
  */
 export async function getReceiptsByOrderId(orderId, userId, roleCode) {
-  const receipts = await ReceiptModel.getByOrderId(orderId);
-
-  // Kiểm tra quyền: admin/sale xem tất cả, user chỉ xem đơn của mình
-  if (receipts.length > 0 && roleCode !== "ADMIN" && roleCode !== "SALE") {
-    // Cần check userId qua order — receipt đã JOIN order nếu cần
-    // Lấy first receipt để check order_user_id nếu có
+  const order = await PaymentModel.getOrderById(orderId);
+  if (!order) {
+    const error = new Error("Không tìm thấy đơn hàng");
+    error.statusCode = 404;
+    throw error;
   }
 
+  if (
+    roleCode !== "ADMIN" &&
+    roleCode !== "SALE" &&
+    order.userId !== userId
+  ) {
+    const error = new Error("Bạn không có quyền xem biên nhận đơn hàng này");
+    error.statusCode = 403;
+    throw error;
+  }
+
+  const receipts = await ReceiptModel.getByOrderId(orderId);
   return receipts.map(formatReceiptResponse);
 }
 

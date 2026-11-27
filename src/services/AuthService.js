@@ -55,18 +55,24 @@ export async function login(email, password, deviceInfo) {
   }
 
   if (!user) {
-    throw new Error("Email hoặc username không tồn tại");
+    const error = new Error("Email/username hoặc mật khẩu không chính xác");
+    error.statusCode = 401;
+    throw error;
+  }
+
+  // Kiểm tra mật khẩu trước khi tiết lộ trạng thái khóa tài khoản
+  const isValidPassword = await bcrypt.compare(password, user.password);
+  if (!isValidPassword) {
+    const error = new Error("Email/username hoặc mật khẩu không chính xác");
+    error.statusCode = 401;
+    throw error;
   }
 
   // Kiểm tra user có bị vô hiệu hóa
   if (!user.isActive) {
-    throw new Error("Tài khoản đã bị vô hiệu hóa");
-  }
-
-  // Kiểm tra mật khẩu
-  const isValidPassword = await bcrypt.compare(password, user.password);
-  if (!isValidPassword) {
-    throw new Error("Mật khẩu không chính xác");
+    const error = new Error("Tài khoản đã bị vô hiệu hóa");
+    error.statusCode = 403;
+    throw error;
   }
 
   // Lấy thông tin role
@@ -344,11 +350,17 @@ export async function updateProfile(userId, updateData) {
  * @param {string} newPassword - Mật khẩu mới
  * @returns {Object} - Success message
  */
-export async function changePassword(userId, currentPassword, newPassword) {
+export async function changePassword(
+  userId,
+  currentPassword,
+  newPassword,
+  currentJti = null,
+) {
   // Lấy user với password
-  const user = await UserModel.getUserByEmail(
-    (await UserModel.getUserById(userId)).email,
-  );
+  const currentUser = await UserModel.getUserById(userId);
+  const user = currentUser
+    ? await UserModel.getUserByEmail(currentUser.email)
+    : null;
 
   if (!user) {
     throw new Error("Không tìm thấy user");
@@ -365,6 +377,14 @@ export async function changePassword(userId, currentPassword, newPassword) {
 
   // Cập nhật mật khẩu
   await UserModel.updatePassword(userId, hashedPassword);
+
+  // Thu hồi toàn bộ các phiên đăng nhập khác sau khi đổi mật khẩu
+  let currentSessionId = null;
+  if (currentJti) {
+    const currentSession = await SessionModel.getSessionByJti(currentJti);
+    currentSessionId = currentSession?.id || null;
+  }
+  await SessionModel.revokeAllUserSessions(userId, currentSessionId);
 
   return { message: "Đổi mật khẩu thành công" };
 }
@@ -439,11 +459,13 @@ export async function register(userData) {
   // Mã hóa mật khẩu
   const hashedPassword = await bcrypt.hash(userData.password, 10);
 
-  // Tạo user mới (mặc định roleId = 2 là regular user)
+  // Tạo user mới (luôn ép roleId = 2 là khách hàng, không tin roleId từ client)
+  const { roleId: _ignoredRoleId, isActive: _ignoredActive, ...safeUserData } =
+    userData;
   const userId = await UserModel.createUser({
-    ...userData,
+    ...safeUserData,
     password: hashedPassword,
-    roleId: userData.roleId || 2, // Default: USER role
+    roleId: 2,
   });
 
   // Nếu có địa chỉ lúc đăng ký thì tạo luôn địa chỉ mặc định đầu tiên
@@ -474,49 +496,15 @@ export async function register(userData) {
 }
 
 /**
- * Reset password bằng username
- * Mật khẩu mới = {SĐT}@123456
+ * Yêu cầu đặt lại mật khẩu (không tự ý đổi mật khẩu và không tiết lộ thông tin tài khoản qua API công khai).
  * @param {string} username - Username hoặc email
- * @returns {Object} - Thông báo mật khẩu mới (đã mask SĐT)
+ * @returns {Object} - Thông báo chung
  */
 export async function resetPasswordByUsername(username) {
-  // Tìm user theo username hoặc email
-  let user = await UserModel.getUserByUsername(username);
-  if (!user) {
-    user = await UserModel.getUserByEmail(username);
-  }
-
-  if (!user) {
-    throw new Error("Không tìm thấy tài khoản với username này");
-  }
-
-  if (!user.isActive) {
-    throw new Error("Tài khoản đã bị vô hiệu hóa");
-  }
-
-  // Lấy SĐT
-  const phone = user.phoneNumber;
-  if (!phone) {
-    throw new Error(
-      "Tài khoản chưa đăng ký số điện thoại, không thể đặt lại mật khẩu. Vui lòng liên hệ quản trị viên."
-    );
-  }
-
-  // Tạo mật khẩu mới: Sdt@123456
-  const newPassword = `${phone}@123456`;
-  const hashedPassword = await bcrypt.hash(newPassword, 10);
-
-  // Cập nhật mật khẩu
-  await UserModel.updatePassword(user.id, hashedPassword);
-
-  // Revoke tất cả sessions để buộc đăng nhập lại
-  await SessionModel.revokeAllUserSessions(user.id);
-
-  // Mask SĐT để hiển thị cho user (chỉ hiện 3 số cuối)
-  const maskedPhone = phone.replace(/.(?=.{3})/g, "*");
-
+  // Không tự động reset mật khẩu thành SĐT@123456 hoặc trả hint khi chưa xác thực OTP/email token
+  void username;
   return {
-    message: `Mật khẩu đã được đặt lại thành công`,
-    hint: `Mật khẩu mới: ${maskedPhone}@123456`,
+    message:
+      "Nếu tài khoản tồn tại, yêu cầu đặt lại mật khẩu đã được ghi nhận. Vui lòng kiểm tra kênh xác thực hoặc liên hệ quản trị viên để được cấp lại.",
   };
 }

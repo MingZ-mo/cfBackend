@@ -1,27 +1,24 @@
-import {pool} from "../config/db.js";
+import { pool } from "../config/db.js";
 
 class CouponModel {
-  // Lấy danh sách mã giảm giá
+  // Lấy danh sách mã giảm giá còn hiệu lực (lọc trong SQL trước khi phân trang)
   static async getAllCoupons(page = 1, limit = 10) {
-    const offset = (page - 1) * limit;
-    const today = new Date();
-     
+    const safeLimit = Math.max(1, Number(limit) || 10);
+    const safePage = Math.max(1, Number(page) || 1);
+    const offset = (safePage - 1) * safeLimit;
+
     const [coupons] = await pool.query(
-      `SELECT *, 
+      `SELECT *,
               COUNT(*) OVER() as total_count
        FROM coupons
-       
+       WHERE isActive = 1
+         AND validFrom <= NOW()
+         AND validUntil >= NOW()
        ORDER BY validUntil DESC
        LIMIT ? OFFSET ?`,
-      [limit, offset]
+      [safeLimit, offset]
     );
-    // Lọc các mã giảm giá còn hiệu lực
-    const couponsAvailable = coupons.filter(coupon => {
-      const validFrom = new Date(coupon.validFrom);
-      const validUntil = new Date(coupon.validUntil);
-      return validFrom <= today && validUntil >= today;
-    });
-    return couponsAvailable;
+    return coupons;
   };
 
   // Lấy chi tiết mã giảm giá
@@ -44,11 +41,12 @@ class CouponModel {
   // Kiểm tra mã giảm giá hợp lệ
   static async verifyCoupon(code) {
     const [coupon] = await pool.query(
-      `SELECT * FROM coupons 
-       WHERE code = ? 
-       AND validFrom <= NOW() 
-       AND validUntil >= NOW()`,
-      [code]
+      `SELECT * FROM coupons
+       WHERE code = ?
+         AND isActive = 1
+         AND validFrom <= NOW()
+         AND validUntil >= NOW()`,
+      [String(code || "").trim().toUpperCase()]
     );
     return coupon[0];
   }

@@ -72,6 +72,8 @@ class OrderService {
       // Xử lý địa chỉ: nếu có addressId thì lấy từ DB, nếu có newAddress thì tạo mới
       let addressId = null;
       let shipAddress = orderData.shipAddress || null;
+      let receiverName = null;
+      let receiverPhone = null;
 
       if (orderData.addressId) {
         // Verify địa chỉ thuộc về user
@@ -84,6 +86,8 @@ class OrderService {
         }
         addressId = orderData.addressId;
         shipAddress = address.full_address; // Lấy full_address từ DB
+        receiverName = address.receiver_name || null;
+        receiverPhone = address.phone_number || null;
       } else if (orderData.newAddress) {
         // Tạo địa chỉ mới
         const newAddressData = orderData.newAddress;
@@ -107,6 +111,8 @@ class OrderService {
           });
           addressId = createdAddress.id;
           shipAddress = createdAddress.fullAddress;
+          receiverName = createdAddress.receiverName || newAddressData.receiverName;
+          receiverPhone = createdAddress.phoneNumber || newAddressData.phoneNumber;
         } catch (addressError) {
           throw new Error(`Lỗi khi tạo địa chỉ: ${addressError.message}`);
         }
@@ -117,12 +123,20 @@ class OrderService {
         throw new Error("Vui lòng cung cấp địa chỉ giao hàng");
       }
 
+      if (!receiverName || !receiverPhone) {
+        const userProfile = await UserModel.getUserById(userId);
+        receiverName = receiverName || userProfile?.name || null;
+        receiverPhone = receiverPhone || userProfile?.phoneNumber || null;
+      }
+
       // Tạo đơn hàng
       const orderId = await OrderModel.createOrder(
         userId,
         {
           couponId: orderData.couponId || null,
           shipAddress: shipAddress || null,
+          receiverName,
+          receiverPhone,
           addressId: addressId || null,
         },
         validCartItems,
@@ -250,8 +264,9 @@ class OrderService {
       const newOrderId = await OrderModel.createOrderFromExisting(
         {
           userId: oldOrder.userId,
-          totalAmount: oldOrder.totalAmount,
           shipAddress: oldOrder.shipAddress,
+          receiverName: oldOrder.receiverName || oldOrder.customerName || null,
+          receiverPhone: oldOrder.receiverPhone || oldOrder.phoneNumber || null,
           address_id: oldOrder.address_id,
           couponId: oldOrder.couponId,
         },

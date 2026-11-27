@@ -6,13 +6,8 @@ import * as ProductService from "../services/ProductService.js";
  */
 export async function getAllProducts(req, res, next) {
   try {
-    // const page = parseInt(req.query.page) || 1;
-    // const limit = parseInt(req.query.limit) || 10;
-    // const categoryId = req.query.categoryId
-    //   ? parseInt(req.query.categoryId)
-    //   : null;
-
-    const result = await ProductService.getProducts();
+    const activeOnly = req.query.activeOnly === "true";
+    const result = await ProductService.getProducts({ activeOnly });
     res.json({
       message: "Lấy danh sách sản phẩm thành công",
       data: result
@@ -44,13 +39,16 @@ export async function searchProducts(req, res, next) {
   try {
     const { keyword } = req.query;
     const page = parseInt(req.query.page) || 1;
-    const limit = parseInt(req.query.limit) || 10;
+    const limit = parseInt(req.query.limit) || 50;
+    const activeOnly = req.query.activeOnly === "true";
 
-    const result = await ProductService.searchProducts(keyword, page, limit);
+    const result = await ProductService.searchProducts(keyword, page, limit, {
+      activeOnly,
+    });
     res.json({
-      message:"Tìm kiếm sản phẩm thành công",
+      message: "Tìm kiếm sản phẩm thành công",
       data: result,
-      
+
     });
   } catch (error) {
     next(error);

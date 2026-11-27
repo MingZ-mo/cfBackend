@@ -44,6 +44,8 @@ export async function getPaymentById(req, res, next) {
   try {
     const payment = await PaymentService.getPaymentById(
       parseInt(req.params.id),
+      req.user.id,
+      req.user.role.code,
     );
     res.json({ data: payment });
   } catch (error) {

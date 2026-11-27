@@ -4,7 +4,6 @@ import { pool } from "../config/db.js";
  * Lấy hoặc tạo giỏ hàng cho user
  */
 export async function getOrCreateCart(userId) {
-  // Kiểm tra giỏ hàng tồn tại
   const [carts] = await pool.query("SELECT * FROM carts WHERE userId = ?", [
     userId,
   ]);
@@ -13,7 +12,6 @@ export async function getOrCreateCart(userId) {
     return carts[0];
   }
 
-  // Nếu chưa có thì tạo mới
   const [result] = await pool.query("INSERT INTO carts (userId) VALUES (?)", [
     userId,
   ]);
@@ -26,17 +24,50 @@ export async function getOrCreateCart(userId) {
 }
 
 /**
- * Lấy chi tiết giỏ hàng với các sản phẩm
+ * Lấy một dòng giỏ hàng theo (cartId, productId, variantId)
+ */
+export async function getCartItemByProduct(cartId, productId, variantId = null) {
+  const query = variantId
+    ? "SELECT * FROM cart_items WHERE cartId = ? AND productId = ? AND variantId = ? LIMIT 1"
+    : "SELECT * FROM cart_items WHERE cartId = ? AND productId = ? AND variantId IS NULL LIMIT 1";
+  const params = variantId
+    ? [cartId, productId, variantId]
+    : [cartId, productId];
+
+  const [rows] = await pool.query(query, params);
+  return rows[0] || null;
+}
+
+/**
+ * Lấy chi tiết giỏ hàng với giá & tồn kho mới nhất từ DB
  */
 export async function getCartDetails(cartId) {
   const [items] = await pool.query(
-    `SELECT ci.*, p.name as productName, p.description, p.imageUrl,
-            v.name as variantName, v.additionalPrice as variantPrice
+    `SELECT ci.id,
+            ci.cartId,
+            ci.productId,
+            ci.variantId,
+            ci.quantity,
+            ci.unitPrice as savedUnitPrice,
+            COALESCE(p.price, ci.unitPrice) as basePrice,
+            (COALESCE(p.price, ci.unitPrice) + COALESCE(v.additionalPrice, 0)) as unitPrice,
+            (COALESCE(p.price, ci.unitPrice) + COALESCE(v.additionalPrice, 0)) as finalPrice,
+            (ci.quantity * (COALESCE(p.price, ci.unitPrice) + COALESCE(v.additionalPrice, 0))) as totalPrice,
+            p.name as productName,
+            p.description,
+            p.imageUrl,
+            COALESCE(p.isActive, 0) as isActive,
+            COALESCE(i.quantity, 0) as stockQuantity,
+            v.name as variantName,
+            COALESCE(v.additionalPrice, 0) as variantPrice,
+            (p.id IS NOT NULL AND COALESCE(p.price, ci.unitPrice) <> ci.unitPrice) as priceChanged
      FROM cart_items ci
      LEFT JOIN products p ON ci.productId = p.id
      LEFT JOIN variants v ON ci.variantId = v.id
-     WHERE ci.cartId = ?`,
-    [cartId]
+     LEFT JOIN inventories i ON p.id = i.productId
+     WHERE ci.cartId = ?
+     ORDER BY ci.id DESC`,
+    [cartId],
   );
 
   return items;
@@ -47,39 +78,49 @@ export async function getCartDetails(cartId) {
  */
 export async function addToCart(
   cartId,
-  { productId, variantId, quantity, unitPrice }
+  { productId, variantId, quantity, unitPrice },
 ) {
-  // Kiểm tra sản phẩm đã có trong giỏ chưa
-  // Xử lý trường hợp variantId có thể null
-  let query, params;
-  
-  if (variantId) {
-    query = "SELECT * FROM cart_items WHERE cartId = ? AND productId = ? AND variantId = ?";
-    params = [cartId, productId, variantId];
-  } else {
-    query = "SELECT * FROM cart_items WHERE cartId = ? AND productId = ? AND variantId IS NULL";
-    params = [cartId, productId];
+  const existingItem = await getCartItemByProduct(
+    cartId,
+    productId,
+    variantId || null,
+  );
+
+  if (existingItem) {
+    const newQuantity = Number(existingItem.quantity) + Number(quantity);
+    await pool.query(
+      "UPDATE cart_items SET quantity = ?, unitPrice = ? WHERE id = ?",
+      [newQuantity, unitPrice, existingItem.id],
+    );
+    return existingItem.id;
   }
 
-  const [existingItems] = await pool.query(query, params);
-
-  if (existingItems.length > 0) {
-    // Nếu có rồi thì cập nhật số lượng
-    const newQuantity = Number(existingItems[0].quantity) + Number(quantity);
-    await pool.query("UPDATE cart_items SET quantity = ? WHERE id = ?", [
-      newQuantity,
-      existingItems[0].id,
-    ]);
-    return existingItems[0].id;
-  }
-
-  // Nếu chưa có thì thêm mới
   const [result] = await pool.query(
     "INSERT INTO cart_items (cartId, productId, variantId, quantity, unitPrice) VALUES (?, ?, ?, ?, ?)",
-    [cartId, productId, variantId || null, quantity, unitPrice]
+    [cartId, productId, variantId || null, quantity, unitPrice],
   );
 
   return result.insertId;
+}
+
+/**
+ * Lấy cart item thuộc về user kèm tồn kho & trạng thái sản phẩm
+ */
+export async function getCartItemWithStock(itemId, userId) {
+  const [rows] = await pool.query(
+    `SELECT ci.*,
+            p.name as productName,
+            COALESCE(p.isActive, 0) as isActive,
+            COALESCE(i.quantity, 0) as stockQuantity
+     FROM cart_items ci
+     JOIN carts c ON ci.cartId = c.id
+     LEFT JOIN products p ON ci.productId = p.id
+     LEFT JOIN inventories i ON p.id = i.productId
+     WHERE ci.id = ? AND c.userId = ?
+     LIMIT 1`,
+    [itemId, userId],
+  );
+  return rows[0] || null;
 }
 
 /**
@@ -88,7 +129,7 @@ export async function addToCart(
 export async function updateCartItem(itemId, quantity) {
   const [result] = await pool.query(
     "UPDATE cart_items SET quantity = ? WHERE id = ?",
-    [quantity, itemId]
+    [quantity, itemId],
   );
   return result.affectedRows > 0;
 }
@@ -122,69 +163,42 @@ export async function verifyCartItemOwner(itemId, userId) {
      FROM cart_items ci
      JOIN carts c ON ci.cartId = c.id
      WHERE ci.id = ? AND c.userId = ?`,
-    [itemId, userId]
+    [itemId, userId],
   );
   return rows.length > 0;
 }
 
 /**
- * Tính tổng tiền giỏ hàng
+ * Tính tổng tiền giỏ hàng theo giá mới nhất từ DB
  */
 export async function calculateCartTotal(cartId) {
   const [result] = await pool.query(
-    `SELECT SUM(ci.quantity * (ci.unitPrice + COALESCE(v.additionalPrice, 0))) as total
+    `SELECT SUM(ci.quantity * (COALESCE(p.price, ci.unitPrice) + COALESCE(v.additionalPrice, 0))) as total
      FROM cart_items ci
+     LEFT JOIN products p ON ci.productId = p.id
      LEFT JOIN variants v ON ci.variantId = v.id
-     WHERE ci.cartId = ?`,
-    [cartId]
+     WHERE ci.cartId = ? AND COALESCE(p.isActive, 1) <> 0`,
+    [cartId],
   );
-  return result[0].total || 0;
+  return Number(result[0]?.total || 0);
 }
 
 /**
- * Lấy giỏ hàng của user 
+ * Lấy giỏ hàng của user
  */
 export async function getCart(userId) {
-  // Lấy hoặc tạo giỏ hàng
   const cart = await getOrCreateCart(userId);
-
-  // Lấy danh sách items trong giỏ với thông tin đầy đủ
-  const [items] = await pool.query(
-    `SELECT 
-      ci.id,
-      ci.cartId,
-      ci.productId,
-      ci.variantId,
-      ci.quantity,
-      ci.unitPrice,
-      p.name as productName,
-      p.description as productDescription,
-      p.imageUrl as productImage,
-      v.name as variantName,
-      v.additionalPrice as variantPrice,
-      (ci.unitPrice + COALESCE(v.additionalPrice, 0)) as finalPrice,
-      (ci.quantity * (ci.unitPrice + COALESCE(v.additionalPrice, 0))) as totalPrice,
-      i.quantity as stockQuantity
-    FROM cart_items ci
-    LEFT JOIN products p ON ci.productId = p.id
-    LEFT JOIN variants v ON ci.variantId = v.id
-    LEFT JOIN inventories i ON p.id = i.productId
-    WHERE ci.cartId = ?
-    ORDER BY ci.id DESC`,
-    [cart.id]
+  const items = await getCartDetails(cart.id);
+  const totalAmount = items.reduce(
+    (sum, item) => sum + Number(item.totalPrice || 0),
+    0,
   );
-
-  // Tính tổng tiền giỏ hàng
-  let totalAmount = 0;
-  for (const item of items) {
-    totalAmount += item.totalPrice;
-  }
 
   return {
     id: cart.id,
     userId: cart.userId,
-    items: items,
-    totalAmount: totalAmount,
-    itemCount: items.length
+    items,
+    totalAmount,
+    itemCount: items.length,
   };
 }

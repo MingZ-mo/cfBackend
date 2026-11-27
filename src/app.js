@@ -1,6 +1,7 @@
+import "./config/env.js";
 import express from "express";
-import dotenv from "dotenv";
 import cors from "cors";
+import { errorHandler } from "./middlewares/errorHandler.js";
 // import { errorHandler } from "./middlewares/errorHandler.js";
 import authRoutes from "./routes/auth.routes.js";
 import { userRouter, adminUserRouter } from "./routes/user.routes.js";
@@ -14,7 +15,7 @@ import couponRoutes from "./routes/coupon.routes.js";
 import importRoutes from "./routes/import.routes.js";
 import receiptRoutes from "./routes/receipt.routes.js";
 import variantRoutes from "./routes/variant.routes.js";
-import uploadRoutes from "./routes/upload.routes.js";
+import uploadRoutes, { ABSOLUTE_UPLOAD_PATH } from "./routes/upload.routes.js";
 import paymentRoutes from "./routes/payment.routes.js";
 import departmentRoutes from "./routes/department.routes.js";
 import positionRoutes from "./routes/position.routes.js";
@@ -28,9 +29,6 @@ import payrollRoutes from "./routes/payroll.routes.js";
 import dashboardRoutes from "./routes/dashboard.routes.js";
 import addressRoutes from "./routes/address.routes.js";
 
-// Load env vars
-dotenv.config();
-
 const app = express();
 
 // Middleware
@@ -38,6 +36,9 @@ app.use(cors());
 app.use(express.json());
 
 app.use(express.urlencoded({ extended: true }));
+
+// Serve uploaded product images statically under /asset/img/products
+app.use("/asset/img/products", express.static(ABSOLUTE_UPLOAD_PATH));
 
 // Auth routes (login, register, refresh, logout, sessions, đổi mật khẩu)
 app.use("/api/v1/auth", authRoutes);
@@ -76,8 +77,8 @@ app.get("/", (req, res) => {
   res.json({ message: "Coffee Shop API" });
 });
 
-// Error handler
-// app.use(errorHandler);
+// Error handler (ẩn stack trace và chuẩn hóa JSON error)
+app.use(errorHandler);
 
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => {

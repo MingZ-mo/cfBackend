@@ -33,11 +33,18 @@ const PRODUCT_BASE_SELECT = `
     ON latest_import.product_id_imports = p.id
 `;
 
+const escapeLikePattern = (value) =>
+  String(value || "").replace(/[\\%_]/g, "\\$&");
+
 /**
  * Lấy danh sách tất cả sản phẩm
  */
-export async function getProducts() {
-  const [rows] = await pool.query(`${PRODUCT_BASE_SELECT} ORDER BY p.id DESC`);
+export async function getProducts(options = {}) {
+  const { activeOnly = false } = options;
+  const whereClause = activeOnly ? "WHERE p.isActive = 1" : "";
+  const [rows] = await pool.query(
+    `${PRODUCT_BASE_SELECT} ${whereClause} ORDER BY p.id DESC`,
+  );
 
   // Lấy variants cho từng sản phẩm
   for (let product of rows) {
@@ -87,15 +94,22 @@ export async function getProductsByCategory(categoryId) {
 }
 
 /**
- * Tìm kiếm sản phẩm theo từ khóa
+ * Tìm kiếm sản phẩm theo từ khóa (escape wildcard LIKE và hỗ trợ phân trang)
  */
-export async function searchProducts(keyword) {
-  const searchTerm = `%${keyword}%`;
+export async function searchProducts(keyword, page = 1, limit = 50, options = {}) {
+  const { activeOnly = false } = options;
+  const searchTerm = `%${escapeLikePattern(keyword)}%`;
+  const safeLimit = Math.max(1, Math.min(100, Number(limit) || 50));
+  const safePage = Math.max(1, Number(page) || 1);
+  const offset = (safePage - 1) * safeLimit;
+  const activeFilter = activeOnly ? "p.isActive = 1 AND " : "";
+
   const [rows] = await pool.query(
     `${PRODUCT_BASE_SELECT}
-    WHERE p.name LIKE ? OR p.description LIKE ? OR c.name LIKE ?
-    ORDER BY p.id DESC`,
-    [searchTerm, searchTerm, searchTerm]
+    WHERE ${activeFilter}(p.name LIKE ? ESCAPE '\\\\' OR p.description LIKE ? ESCAPE '\\\\' OR c.name LIKE ? ESCAPE '\\\\')
+    ORDER BY p.id DESC
+    LIMIT ? OFFSET ?`,
+    [searchTerm, searchTerm, searchTerm, safeLimit, offset],
   );
 
   // Lấy variants cho từng sản phẩm

@@ -3,8 +3,8 @@ import * as ProductModel from "../models/ProductModel.js";
 /**
  * Service lấy danh sách sản phẩm
  */
-export async function getProducts() {
-  return ProductModel.getProducts();
+export async function getProducts(options = {}) {
+  return ProductModel.getProducts(options);
 }
 
 /**
@@ -21,11 +21,15 @@ export async function getProductById(id) {
 /**
  * Service tìm kiếm sản phẩm
  */
-export async function searchProducts(keyword, page, limit) {
-  if (!keyword || keyword.trim().length < 2) {
+export async function searchProducts(keyword, page = 1, limit = 50, options = {}) {
+  const trimmed = typeof keyword === "string" ? keyword.trim() : "";
+  if (trimmed.length < 2) {
     throw new Error("Từ khóa tìm kiếm phải có ít nhất 2 ký tự");
   }
-  return ProductModel.searchProducts(keyword.trim(), page, limit);
+  if (trimmed.length > 200) {
+    throw new Error("Từ khóa tìm kiếm không được vượt quá 200 ký tự");
+  }
+  return ProductModel.searchProducts(trimmed, page, limit, options);
 }
 
 /**

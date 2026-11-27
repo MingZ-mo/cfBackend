@@ -1,30 +1,47 @@
-// export function errorHandler(err, req, res, next) {
-//   console.error(err.stack);
+export function errorHandler(err, req, res, next) {
+  if (res.headersSent) {
+    return next(err);
+  }
 
-//   // Xử lý lỗi validation
-//   if (err.name === "ValidationError") {
-//     return res.status(400).json({
-//       error: "Dữ liệu không hợp lệ",
-//       details: err.details,
-//     });
-//   }
+  const isInternalRuntimeOrSqlError =
+    Boolean(err?.sqlState) ||
+    Boolean(err?.sql) ||
+    (typeof err?.code === "string" &&
+      (err.code.startsWith("ER_") ||
+        err.code === "ECONNREFUSED" ||
+        err.code === "PROTOCOL_CONNECTION_LOST")) ||
+    err instanceof AggregateError ||
+    err instanceof TypeError ||
+    err instanceof ReferenceError ||
+    err instanceof SyntaxError;
 
-//   // Xử lý lỗi xác thực
-//   if (err.name === "UnauthorizedError") {
-//     return res.status(401).json({
-//       error: "Không có quyền truy cập",
-//     });
-//   }
+  let statusCode = Number(err?.statusCode) || 0;
+  if (!statusCode) {
+    if (isInternalRuntimeOrSqlError) {
+      statusCode = 500;
+    } else if (/không tìm thấy/i.test(err?.message || "")) {
+      statusCode = 404;
+    } else if (/không có quyền/i.test(err?.message || "")) {
+      statusCode = 403;
+    } else if (err?.message) {
+      statusCode = 400;
+    } else {
+      statusCode = 500;
+    }
+  }
 
-//   // Xử lý lỗi không tìm thấy tài nguyên
-//   if (err.name === "NotFoundError") {
-//     return res.status(404).json({
-//       error: "Không tìm thấy tài nguyên",
-//     });
-//   }
+  if (statusCode >= 500) {
+    console.error("[ServerError]", err);
+  }
 
-//   // Lỗi mặc định
-//   res.status(500).json({
-//     error: "Lỗi hệ thống",
-//   });
-// }
+  const clientMessage =
+    statusCode >= 500
+      ? "Lỗi hệ thống, vui lòng thử lại sau"
+      : err?.message || "Yêu cầu không hợp lệ";
+
+  res.status(statusCode).json({
+    success: false,
+    error: clientMessage,
+    message: clientMessage,
+  });
+}

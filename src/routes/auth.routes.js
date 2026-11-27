@@ -2,6 +2,10 @@ import express from "express";
 import * as AuthController from "../controllers/AuthController.js";
 import { authenticate } from "../middlewares/auth.js";
 import {
+  checkLoginRateLimit,
+  createIpRateLimiter,
+} from "../middlewares/rateLimiter.js";
+import {
   registerValidation,
   loginValidation,
   refreshTokenValidation,
@@ -11,6 +15,12 @@ import {
 } from "../middlewares/authValidation.js";
 
 const router = express.Router();
+const forgotPasswordRateLimiter = createIpRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  maxRequests: 5,
+  prefix: "forgot-pwd",
+  message: "Bạn đã gửi quá nhiều yêu cầu đặt lại mật khẩu, vui lòng thử lại sau.",
+});
 
 // ============================================
 // PUBLIC ROUTES (Không cần authentication)
@@ -27,7 +37,12 @@ router.post("/register", registerValidation, AuthController.register);
  * Đăng nhập với email/username + password
  * Response: user, accessToken, refreshToken
  */
-router.post("/login", loginValidation, AuthController.login);
+router.post(
+  "/login",
+  checkLoginRateLimit,
+  loginValidation,
+  AuthController.login,
+);
 
 /**
  * POST /auth/refresh
@@ -42,7 +57,12 @@ router.post("/refresh", refreshTokenValidation, AuthController.refreshToken);
  * Reset mật khẩu bằng username → password = Sdt@123456
  * Body: { username }
  */
-router.post("/forgot-password", forgotPasswordValidation, AuthController.forgotPassword);
+router.post(
+  "/forgot-password",
+  forgotPasswordRateLimiter,
+  forgotPasswordValidation,
+  AuthController.forgotPassword,
+);
 
 // ============================================
 // PROTECTED ROUTES (Yêu cầu authentication)

@@ -203,15 +203,26 @@ export async function failPayment(paymentId) {
 }
 
 /**
- * Lấy thông tin payment theo id
+ * Lấy thông tin payment theo id (kiểm tra quyền truy cập)
  */
-export async function getPaymentById(paymentId) {
+export async function getPaymentById(paymentId, userId = null, roleCode = null) {
   const payment = await PaymentModel.getById(paymentId);
   if (!payment) {
     const error = new Error("Không tìm thấy thanh toán");
     error.statusCode = 404;
     throw error;
   }
+
+  if (
+    roleCode !== "ADMIN" &&
+    roleCode !== "SALE" &&
+    payment.order_user_id !== userId
+  ) {
+    const error = new Error("Bạn không có quyền xem thanh toán này");
+    error.statusCode = 403;
+    throw error;
+  }
+
   return formatPaymentResponse(payment);
 }
 
