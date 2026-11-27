@@ -1,6 +1,6 @@
 import { pool } from "../config/db.js";
 import * as PaymentModel from "../models/PaymentModel.js";
-import * as ReceiptModel from "../models/ReceiptModel.js";
+import OrderModel from "../models/OrderModel.js";
 import VnpayService from "./VnpayService.js";
 
 // ============================================
@@ -14,15 +14,6 @@ const METHOD_DETAIL_MAP = {
   MOMO: "ewallet",
   VNPAY: "ewallet",
   PAYPAL: "ewallet",
-};
-
-// Map payment_method code -> receipt payment_method field
-const METHOD_RECEIPT_MAP = {
-  CASH: "cash",
-  CARD: "credit_card",
-  MOMO: "momo",
-  VNPAY: "vnpay",
-  PAYPAL: "paypal",
 };
 
 /**
@@ -123,48 +114,82 @@ export async function createPayment(userId, data) {
 }
 
 /**
- * Admin/Sale xác nhận thanh toán thành công (COD, chuyển khoản...)
- * Flow: payment PENDING → SUCCESS → order COMPLETED → tự tạo receipt
+ * Admin/Sale xác nhận thanh toán thành công (COD, chuyển khoản, hoặc xác nhận thủ công)
+ * Flow: khóa payment & order -> finalize kho/cart nếu là online chưa chốt -> payment SUCCESS -> order COMPLETED -> tạo receipt (idempotent)
  */
 export async function confirmPayment(paymentId) {
-  const payment = await PaymentModel.getById(paymentId);
-  if (!payment) {
-    const error = new Error("Không tìm thấy thanh toán");
-    error.statusCode = 404;
-    throw error;
-  }
-  if (payment.status !== "PENDING") {
-    const error = new Error(
-      `Thanh toán đang ở trạng thái ${payment.status}, không thể xác nhận`,
-    );
-    error.statusCode = 400;
-    throw error;
-  }
-
+  await OrderModel.ensureOrderSnapshotColumns();
   const conn = await pool.getConnection();
   try {
     await conn.beginTransaction();
 
-    // Cập nhật payment → SUCCESS
-    await PaymentModel.updateStatusConn(conn, paymentId, "SUCCESS");
-
-    // Cập nhật order → COMPLETED
-    await PaymentModel.updateOrderStatusConn(
-      conn,
-      payment.order_id,
-      "COMPLETED",
+    const [paymentRows] = await conn.query(
+      `SELECT p.*, pm.code AS payment_method_code, pm.name AS payment_method_name
+       FROM payments p
+       JOIN payment_methods pm ON p.payment_method_id = pm.payment_method_id
+       WHERE p.payment_id = ?
+       FOR UPDATE`,
+      [paymentId],
     );
 
-    // Tự động tạo receipt
-    const receiptMethod =
-      METHOD_RECEIPT_MAP[payment.payment_method_code] || "cash";
-    await ReceiptModel.create(conn, {
-      paymentId: paymentId,
-      amount: payment.amount,
-      orderId: payment.order_id,
-      paymentMethod: receiptMethod,
-      description: `Biên nhận thanh toán đơn hàng #${payment.order_id}`,
+    if (paymentRows.length === 0) {
+      const error = new Error("Không tìm thấy thanh toán");
+      error.statusCode = 404;
+      throw error;
+    }
+
+    const payment = paymentRows[0];
+    if (payment.status !== "PENDING") {
+      const error = new Error(
+        `Thanh toán đang ở trạng thái ${payment.status}, không thể xác nhận`,
+      );
+      error.statusCode = 400;
+      throw error;
+    }
+
+    const [orderRows] = await conn.query(
+      `SELECT id, userId, status, totalAmount FROM orders WHERE id = ? FOR UPDATE`,
+      [payment.order_id],
+    );
+
+    if (orderRows.length === 0) {
+      const error = new Error("Không tìm thấy đơn hàng");
+      error.statusCode = 404;
+      throw error;
+    }
+
+    const order = orderRows[0];
+    if (order.status === "CANCELLED") {
+      const error = new Error(
+        "Đơn hàng đã bị hủy, không thể xác nhận thanh toán",
+      );
+      error.statusCode = 400;
+      throw error;
+    }
+
+    const unfinalizedOnline = await OrderModel.isUnfinalizedOnlinePendingOrder(
+      conn,
+      order.id,
+      order.status,
+    );
+
+    if (unfinalizedOnline) {
+      await OrderModel.deductInventoryAndClearCartForOrder(
+        conn,
+        order.id,
+        order.userId,
+      );
+    }
+
+    await OrderModel.syncPaymentAndReceiptOnPaidOrCompleted(conn, {
+      orderId: order.id,
+      totalAmount: order.totalAmount,
+      preferredPayment: payment,
     });
+
+    if (order.status !== "COMPLETED") {
+      await PaymentModel.updateOrderStatusConn(conn, order.id, "COMPLETED");
+    }
 
     await conn.commit();
 
@@ -179,27 +204,78 @@ export async function confirmPayment(paymentId) {
 }
 
 /**
- * Admin đánh dấu thanh toán thất bại
+ * Admin đánh dấu thanh toán thất bại -> đồng bộ hủy đơn & hoàn kho (nếu đơn đã trừ kho)
  */
 export async function failPayment(paymentId) {
-  const payment = await PaymentModel.getById(paymentId);
-  if (!payment) {
-    const error = new Error("Không tìm thấy thanh toán");
-    error.statusCode = 404;
-    throw error;
-  }
-  if (payment.status !== "PENDING") {
-    const error = new Error(
-      `Thanh toán đang ở trạng thái ${payment.status}, không thể đánh dấu thất bại`,
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+
+    const [paymentRows] = await conn.query(
+      `SELECT p.*, pm.code AS payment_method_code
+       FROM payments p
+       JOIN payment_methods pm ON p.payment_method_id = pm.payment_method_id
+       WHERE p.payment_id = ?
+       FOR UPDATE`,
+      [paymentId],
     );
-    error.statusCode = 400;
-    throw error;
+
+    if (paymentRows.length === 0) {
+      const error = new Error("Không tìm thấy thanh toán");
+      error.statusCode = 404;
+      throw error;
+    }
+
+    const payment = paymentRows[0];
+    if (payment.status !== "PENDING") {
+      const error = new Error(
+        `Thanh toán đang ở trạng thái ${payment.status}, không thể đánh dấu thất bại`,
+      );
+      error.statusCode = 400;
+      throw error;
+    }
+
+    const [orderRows] = await conn.query(
+      `SELECT id, status FROM orders WHERE id = ? FOR UPDATE`,
+      [payment.order_id],
+    );
+    const order = orderRows[0] || null;
+
+    if (order && order.status === "COMPLETED") {
+      const error = new Error(
+        "Đơn hàng đã hoàn thành, không thể đánh dấu thanh toán thất bại",
+      );
+      error.statusCode = 400;
+      throw error;
+    }
+
+    const unfinalizedOnline =
+      order &&
+      (await OrderModel.isUnfinalizedOnlinePendingOrder(
+        conn,
+        order.id,
+        order.status,
+      ));
+
+    await PaymentModel.updateStatusConn(conn, paymentId, "FAILED");
+
+    if (order && order.status !== "CANCELLED") {
+      if (!unfinalizedOnline) {
+        await OrderModel.restockOrderItems(conn, order.id);
+      }
+      await PaymentModel.updateOrderStatusConn(conn, order.id, "CANCELLED");
+    }
+
+    await conn.commit();
+
+    const updated = await PaymentModel.getById(paymentId);
+    return formatPaymentResponse(updated);
+  } catch (err) {
+    await conn.rollback();
+    throw err;
+  } finally {
+    conn.release();
   }
-
-  await PaymentModel.updateStatus(paymentId, "FAILED");
-
-  const updated = await PaymentModel.getById(paymentId);
-  return formatPaymentResponse(updated);
 }
 
 /**

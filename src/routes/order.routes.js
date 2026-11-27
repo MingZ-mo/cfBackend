@@ -25,6 +25,12 @@ router.get("/:id", authenticate, OrderController.getOrderById);
 
 router.put("/:id/cancel", authenticate, OrderController.cancelOrder);
 
+router.put(
+  "/:id/confirm-received",
+  authenticate,
+  OrderController.confirmReceived,
+);
+
 router.post(
   "/re-payment",
   authenticate,

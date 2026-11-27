@@ -8,6 +8,14 @@ const ALLOWED_STATUS_TRANSITIONS = {
   CANCELLED: new Set([]),
 };
 
+const PAYMENT_METHOD_TO_RECEIPT = {
+  CASH: "cash",
+  CARD: "credit_card",
+  MOMO: "momo",
+  VNPAY: "vnpay",
+  PAYPAL: "paypal",
+};
+
 let snapshotColumnsPromise = null;
 
 async function ensureOrderSnapshotColumns() {
@@ -52,12 +60,59 @@ async function ensureOrderSnapshotColumns() {
           await pool.query(item.ddl);
         }
       }
+
+      // Nới rộng độ chính xác cột amount để không tràn khi đơn hàng >= 100 triệu
+      const precisionChecks = [
+        {
+          table: "receipts",
+          column: "amount",
+          minPrecision: 18,
+          ddl: "ALTER TABLE receipts MODIFY COLUMN amount DECIMAL(18,2) NOT NULL",
+        },
+        {
+          table: "payments",
+          column: "amount",
+          minPrecision: 18,
+          ddl: "ALTER TABLE payments MODIFY COLUMN amount DECIMAL(18,2) NOT NULL",
+        },
+      ];
+
+      for (const item of precisionChecks) {
+        const [rows] = await pool.query(
+          `SELECT NUMERIC_PRECISION
+           FROM INFORMATION_SCHEMA.COLUMNS
+           WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?
+           LIMIT 1`,
+          [item.table, item.column],
+        );
+        if (
+          rows.length > 0 &&
+          Number(rows[0].NUMERIC_PRECISION || 0) < item.minPrecision
+        ) {
+          await pool.query(item.ddl);
+        }
+      }
     })().catch((err) => {
       snapshotColumnsPromise = null;
       throw err;
     });
   }
   return snapshotColumnsPromise;
+}
+
+async function getLatestPaymentForOrder(conn, orderId, forUpdate = false) {
+  const lockClause = forUpdate ? " FOR UPDATE" : "";
+  const [paymentRows] = await conn.query(
+    `SELECT p.payment_id, p.order_id, p.payment_method_id, p.amount, p.status,
+            pm.code AS payment_method_code, pm.name AS payment_method_name
+     FROM payments p
+     JOIN payment_methods pm ON p.payment_method_id = pm.payment_method_id
+     WHERE p.order_id = ?
+     ORDER BY p.created_at DESC, p.payment_id DESC
+     LIMIT 1${lockClause}`,
+    [orderId],
+  );
+  return paymentRows[0] || null;
 }
 
 /**
@@ -68,25 +123,181 @@ async function isUnfinalizedOnlinePendingOrder(conn, orderId, orderStatus) {
     return false;
   }
 
-  const [paymentRows] = await conn.query(
-    `SELECT p.payment_id, p.status, pm.code as payment_method_code
-     FROM payments p
-     JOIN payment_methods pm ON p.payment_method_id = pm.payment_method_id
-     WHERE p.order_id = ?
-     ORDER BY p.created_at DESC
-     LIMIT 1`,
-    [orderId],
-  );
-
-  if (paymentRows.length === 0) {
+  const latestPayment = await getLatestPaymentForOrder(conn, orderId);
+  if (!latestPayment) {
     return false;
   }
 
-  const latestPayment = paymentRows[0];
   return (
     latestPayment.payment_method_code === "VNPAY" &&
     latestPayment.status !== "SUCCESS"
   );
+}
+
+/**
+ * Trừ tồn kho nguyên tử và dọn giỏ hàng tương ứng cho đơn hàng online vừa thanh toán/xác nhận.
+ */
+async function deductInventoryAndClearCartForOrder(conn, orderId, userId) {
+  const [items] = await conn.query(
+    `SELECT productId, variantId, quantity FROM order_items WHERE orderId = ?`,
+    [orderId],
+  );
+
+  for (const item of items) {
+    const [inventory] = await conn.query(
+      `SELECT quantity FROM inventories WHERE productId = ? FOR UPDATE`,
+      [item.productId],
+    );
+
+    if (!inventory.length || Number(inventory[0].quantity) < Number(item.quantity)) {
+      throw new Error(
+        `Sản phẩm ID ${item.productId} không đủ hàng trong kho để xác nhận đơn`,
+      );
+    }
+
+    const [stockUpdate] = await conn.query(
+      `UPDATE inventories
+       SET quantity = quantity - ?
+       WHERE productId = ? AND quantity >= ?`,
+      [item.quantity, item.productId, item.quantity],
+    );
+
+    if (stockUpdate.affectedRows === 0) {
+      throw new Error(
+        `Sản phẩm ID ${item.productId} không đủ hàng trong kho để xác nhận đơn`,
+      );
+    }
+  }
+
+  const [carts] = await conn.query(`SELECT id FROM carts WHERE userId = ?`, [
+    userId,
+  ]);
+
+  if (carts.length > 0) {
+    const cartId = carts[0].id;
+
+    for (const item of items) {
+      let cartItems;
+
+      if (item.variantId) {
+        [cartItems] = await conn.query(
+          `SELECT id, quantity FROM cart_items
+           WHERE cartId = ? AND productId = ? AND variantId = ?
+           LIMIT 1`,
+          [cartId, item.productId, item.variantId],
+        );
+      } else {
+        [cartItems] = await conn.query(
+          `SELECT id, quantity FROM cart_items
+           WHERE cartId = ? AND productId = ? AND variantId IS NULL
+           LIMIT 1`,
+          [cartId, item.productId],
+        );
+      }
+
+      if (!cartItems.length) {
+        continue;
+      }
+
+      const cartItem = cartItems[0];
+      const newQuantity = Number(cartItem.quantity) - Number(item.quantity);
+
+      if (newQuantity <= 0) {
+        await conn.query(`DELETE FROM cart_items WHERE id = ?`, [cartItem.id]);
+      } else {
+        await conn.query(`UPDATE cart_items SET quantity = ? WHERE id = ?`, [
+          newQuantity,
+          cartItem.id,
+        ]);
+      }
+    }
+  }
+}
+
+async function restockOrderItems(conn, orderId) {
+  const [items] = await conn.query(
+    `SELECT productId, quantity FROM order_items WHERE orderId = ?`,
+    [orderId],
+  );
+
+  for (const item of items) {
+    await conn.query(
+      `UPDATE inventories
+       SET quantity = quantity + ?
+       WHERE productId = ?`,
+      [item.quantity, item.productId],
+    );
+  }
+}
+
+async function syncPaymentAndReceiptOnPaidOrCompleted(
+  conn,
+  { orderId, totalAmount, preferredPayment = null, responseCode = "ADMIN_CONFIRMED" },
+) {
+  const payment =
+    preferredPayment || (await getLatestPaymentForOrder(conn, orderId, true));
+
+  let paymentId = payment?.payment_id || null;
+  let receiptMethod = payment
+    ? PAYMENT_METHOD_TO_RECEIPT[payment.payment_method_code] || "cash"
+    : "cash";
+  let receiptAmount = payment ? payment.amount : totalAmount;
+
+  if (payment) {
+    if (payment.status === "PENDING") {
+      await conn.query(
+        `UPDATE payments SET status = 'SUCCESS' WHERE payment_id = ?`,
+        [payment.payment_id],
+      );
+
+      if (["VNPAY", "MOMO", "PAYPAL"].includes(payment.payment_method_code)) {
+        await conn.query(
+          `UPDATE payment_ewallet_details
+           SET response_code = COALESCE(response_code, ?),
+               paid_at = NOW()
+           WHERE payment_id = ?`,
+          [responseCode, payment.payment_id],
+        );
+      }
+    }
+  } else {
+    const [cashMethods] = await conn.query(
+      `SELECT payment_method_id
+       FROM payment_methods
+       WHERE code = 'CASH' AND is_active = 1
+       LIMIT 1`,
+    );
+
+    if (cashMethods.length > 0) {
+      const [insertedPayment] = await conn.query(
+        `INSERT INTO payments (order_id, payment_method_id, amount, currency, status)
+         VALUES (?, ?, ?, 'VND', 'SUCCESS')`,
+        [orderId, cashMethods[0].payment_method_id, totalAmount],
+      );
+      paymentId = insertedPayment.insertId;
+      receiptMethod = "cash";
+      receiptAmount = totalAmount;
+    }
+  }
+
+  const [existingReceipt] = await conn.query(
+    `SELECT id FROM receipts WHERE order_id = ? LIMIT 1 FOR UPDATE`,
+    [orderId],
+  );
+
+  if (existingReceipt.length === 0) {
+    await conn.query(
+      `INSERT INTO receipts (payment_id, amount, order_id, payment_method, description, created_at)
+       VALUES (?, ?, ?, ?, ?, NOW())`,
+      [
+        paymentId,
+        receiptAmount,
+        orderId,
+        receiptMethod,
+        `Biên nhận thanh toán đơn hàng #${orderId}`,
+      ],
+    );
+  }
 }
 
 class OrderModel {
@@ -114,25 +325,17 @@ class OrderModel {
       restock !== undefined ? Boolean(restock) : !unfinalizedOnline;
 
     if (shouldRestock) {
-      const [items] = await conn.query(
-        `SELECT productId, quantity FROM order_items WHERE orderId = ?`,
-        [orderId],
-      );
-
-      for (const item of items) {
-        await conn.query(
-          `UPDATE inventories
-           SET quantity = quantity + ?
-           WHERE productId = ?`,
-          [item.quantity, item.productId],
-        );
-      }
+      await restockOrderItems(conn, orderId);
     }
 
     await conn.query(
       `UPDATE payments
-       SET status = 'FAILED'
-       WHERE order_id = ? AND status = 'PENDING'`,
+       SET status = CASE
+         WHEN status = 'PENDING' THEN 'FAILED'
+         WHEN status = 'SUCCESS' THEN 'REFUNDED'
+         ELSE status
+       END
+       WHERE order_id = ? AND status IN ('PENDING', 'SUCCESS')`,
       [orderId],
     );
 
@@ -298,6 +501,23 @@ class OrderModel {
         }
       }
 
+      if (finalizeSale) {
+        const [cashMethods] = await conn.query(
+          `SELECT payment_method_id
+           FROM payment_methods
+           WHERE code = 'CASH' AND is_active = 1
+           LIMIT 1`,
+        );
+
+        if (cashMethods.length > 0) {
+          await conn.query(
+            `INSERT INTO payments (order_id, payment_method_id, amount, currency, status)
+             VALUES (?, ?, ?, 'VND', 'PENDING')`,
+            [orderId, cashMethods[0].payment_method_id, totalAmount],
+          );
+        }
+      }
+
       await conn.commit();
       return orderId;
     } catch (error) {
@@ -309,7 +529,8 @@ class OrderModel {
   }
 
   // Finalize đơn hàng sau khi thanh toán online thành công (idempotent + trừ kho nguyên tử)
-  static async finalizeOrderAfterPayment(conn, orderId) {
+  static async finalizeOrderAfterPayment(conn, orderId, options = {}) {
+    const { targetStatus = "COMPLETED" } = options;
     const [orderRows] = await conn.query(
       `SELECT id, userId, status FROM orders WHERE id = ? FOR UPDATE`,
       [orderId],
@@ -329,84 +550,10 @@ class OrderModel {
       throw new Error("Đơn hàng đã bị hủy, không thể finalize");
     }
 
-    const [items] = await conn.query(
-      `SELECT productId, variantId, quantity FROM order_items WHERE orderId = ?`,
-      [orderId],
-    );
+    await deductInventoryAndClearCartForOrder(conn, orderId, order.userId);
 
-    for (const item of items) {
-      const [inventory] = await conn.query(
-        `SELECT quantity FROM inventories WHERE productId = ? FOR UPDATE`,
-        [item.productId],
-      );
-
-      if (!inventory.length || inventory[0].quantity < item.quantity) {
-        throw new Error(
-          `Sản phẩm ID ${item.productId} không đủ hàng trong kho để finalize`,
-        );
-      }
-
-      const [stockUpdate] = await conn.query(
-        `UPDATE inventories
-         SET quantity = quantity - ?
-         WHERE productId = ? AND quantity >= ?`,
-        [item.quantity, item.productId, item.quantity],
-      );
-
-      if (stockUpdate.affectedRows === 0) {
-        throw new Error(
-          `Sản phẩm ID ${item.productId} không đủ hàng trong kho để finalize`,
-        );
-      }
-    }
-
-    const [carts] = await conn.query(`SELECT id FROM carts WHERE userId = ?`, [
-      order.userId,
-    ]);
-
-    if (carts.length > 0) {
-      const cartId = carts[0].id;
-
-      for (const item of items) {
-        let cartItems;
-
-        if (item.variantId) {
-          [cartItems] = await conn.query(
-            `SELECT id, quantity FROM cart_items
-             WHERE cartId = ? AND productId = ? AND variantId = ?
-             LIMIT 1`,
-            [cartId, item.productId, item.variantId],
-          );
-        } else {
-          [cartItems] = await conn.query(
-            `SELECT id, quantity FROM cart_items
-             WHERE cartId = ? AND productId = ? AND variantId IS NULL
-             LIMIT 1`,
-            [cartId, item.productId],
-          );
-        }
-
-        if (!cartItems.length) {
-          continue;
-        }
-
-        const cartItem = cartItems[0];
-        const newQuantity = Number(cartItem.quantity) - Number(item.quantity);
-
-        if (newQuantity <= 0) {
-          await conn.query(`DELETE FROM cart_items WHERE id = ?`, [
-            cartItem.id,
-          ]);
-        } else {
-          await conn.query(`UPDATE cart_items SET quantity = ? WHERE id = ?`, [
-            newQuantity,
-            cartItem.id,
-          ]);
-        }
-      }
-    }
-
-    await conn.query(`UPDATE orders SET status = 'COMPLETED' WHERE id = ?`, [
+    await conn.query(`UPDATE orders SET status = ? WHERE id = ?`, [
+      targetStatus,
       orderId,
     ]);
 
@@ -434,9 +581,21 @@ class OrderModel {
     let query = `SELECT o.*,
                         COALESCE(o.receiverName, u.name) as customerName,
                         u.email,
-                        COALESCE(o.receiverPhone, u.phoneNumber) as phoneNumber
+                        COALESCE(o.receiverPhone, u.phoneNumber) as phoneNumber,
+                        lp.payment_id AS paymentId,
+                        lp.status AS paymentStatus,
+                        lpm.code AS paymentMethodCode,
+                        lpm.name AS paymentMethodName
                  FROM orders o
                  JOIN users u ON o.userId = u.id
+                 LEFT JOIN payments lp ON lp.payment_id = (
+                   SELECT p2.payment_id
+                   FROM payments p2
+                   WHERE p2.order_id = o.id
+                   ORDER BY p2.created_at DESC, p2.payment_id DESC
+                   LIMIT 1
+                 )
+                 LEFT JOIN payment_methods lpm ON lpm.payment_method_id = lp.payment_method_id
                  WHERE o.id = ?`;
     const params = [orderId];
 
@@ -493,10 +652,22 @@ class OrderModel {
                         COALESCE(o.receiverName, u.name) as customerName,
                         u.email,
                         COALESCE(o.receiverPhone, u.phoneNumber) as phoneNumber,
+                        lp.payment_id AS paymentId,
+                        lp.status AS paymentStatus,
+                        lpm.code AS paymentMethodCode,
+                        lpm.name AS paymentMethodName,
                         (SELECT COUNT(*) FROM orders ${status ? "WHERE status = ?" : ""
       }) as total_count
                  FROM orders o
-                 JOIN users u ON o.userId = u.id`;
+                 JOIN users u ON o.userId = u.id
+                 LEFT JOIN payments lp ON lp.payment_id = (
+                   SELECT p2.payment_id
+                   FROM payments p2
+                   WHERE p2.order_id = o.id
+                   ORDER BY p2.created_at DESC, p2.payment_id DESC
+                   LIMIT 1
+                 )
+                 LEFT JOIN payment_methods lpm ON lpm.payment_method_id = lp.payment_method_id`;
     const params = [];
 
     if (status) {
@@ -529,12 +700,13 @@ class OrderModel {
 
   // Admin: Cập nhật trạng thái đơn hàng theo ma trận chuyển trạng thái hợp lệ
   static async updateOrderStatus(orderId, newStatus) {
+    await ensureOrderSnapshotColumns();
     const conn = await pool.getConnection();
     try {
       await conn.beginTransaction();
 
       const [order] = await conn.query(
-        `SELECT status, totalAmount FROM orders WHERE id = ? FOR UPDATE`,
+        `SELECT id, userId, status, totalAmount FROM orders WHERE id = ? FOR UPDATE`,
         [orderId],
       );
 
@@ -542,8 +714,9 @@ class OrderModel {
         throw new Error("Không tìm thấy đơn hàng");
       }
 
-      const oldStatus = order[0].status;
-      const totalAmount = order[0].totalAmount;
+      const currentOrder = order[0];
+      const oldStatus = currentOrder.status;
+      const totalAmount = currentOrder.totalAmount;
 
       if (oldStatus === newStatus) {
         throw new Error(`Đơn hàng đã ở trạng thái ${newStatus}`);
@@ -556,50 +729,42 @@ class OrderModel {
         );
       }
 
-      // Chỉ hoàn kho khi hủy nếu đơn đó đã thực sự trừ kho trước đó
+      const unfinalizedOnline = await isUnfinalizedOnlinePendingOrder(
+        conn,
+        orderId,
+        oldStatus,
+      );
+
       if (newStatus === "CANCELLED") {
-        const unfinalizedOnline = await isUnfinalizedOnlinePendingOrder(
-          conn,
-          orderId,
-          oldStatus,
-        );
-
+        // Chỉ hoàn kho khi hủy nếu đơn đó đã thực sự trừ kho trước đó
         if (!unfinalizedOnline) {
-          const [items] = await conn.query(
-            `SELECT productId, quantity FROM order_items WHERE orderId = ?`,
-            [orderId],
-          );
-
-          for (const item of items) {
-            await conn.query(
-              `UPDATE inventories
-               SET quantity = quantity + ?
-               WHERE productId = ?`,
-              [item.quantity, item.productId],
-            );
-          }
+          await restockOrderItems(conn, orderId);
         }
 
         await conn.query(
           `UPDATE payments
-           SET status = 'FAILED'
-           WHERE order_id = ? AND status = 'PENDING'`,
+           SET status = CASE
+             WHEN status = 'PENDING' THEN 'FAILED'
+             WHEN status = 'SUCCESS' THEN 'REFUNDED'
+             ELSE status
+           END
+           WHERE order_id = ? AND status IN ('PENDING', 'SUCCESS')`,
           [orderId],
         );
-      }
-
-      if (newStatus === "COMPLETED") {
-        const [existingReceipt] = await conn.query(
-          `SELECT id FROM receipts WHERE order_id = ?`,
-          [orderId],
-        );
-
-        if (existingReceipt.length === 0) {
-          await conn.query(
-            `INSERT INTO receipts (order_id, amount, payment_method, created_at)
-             VALUES (?, ?, 'CASH', NOW())`,
-            [orderId, totalAmount],
+      } else {
+        if (unfinalizedOnline) {
+          await deductInventoryAndClearCartForOrder(
+            conn,
+            orderId,
+            currentOrder.userId,
           );
+        }
+
+        if (newStatus === "PAID" || newStatus === "COMPLETED") {
+          await syncPaymentAndReceiptOnPaidOrCompleted(conn, {
+            orderId,
+            totalAmount,
+          });
         }
       }
 
@@ -617,6 +782,14 @@ class OrderModel {
       conn.release();
     }
   }
+
+  static isUnfinalizedOnlinePendingOrder = isUnfinalizedOnlinePendingOrder;
+  static deductInventoryAndClearCartForOrder =
+    deductInventoryAndClearCartForOrder;
+  static restockOrderItems = restockOrderItems;
+  static syncPaymentAndReceiptOnPaidOrCompleted =
+    syncPaymentAndReceiptOnPaidOrCompleted;
+  static ensureOrderSnapshotColumns = ensureOrderSnapshotColumns;
 
   static async createOrderFromExisting(order, items) {
     await ensureOrderSnapshotColumns();

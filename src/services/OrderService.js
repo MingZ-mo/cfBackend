@@ -212,6 +212,31 @@ class OrderService {
     }
   }
 
+  // User: Xác nhận đã nhận hàng
+  static async confirmReceived(orderId, userId) {
+    try {
+      const order = await OrderModel.getOrderById(orderId, userId);
+      if (!order) {
+        throw new Error("Không tìm thấy đơn hàng");
+      }
+
+      if (order.status !== "SHIPPING") {
+        throw new Error(
+          "Chỉ có thể xác nhận đã nhận hàng khi đơn hàng đang ở trạng thái đang giao",
+        );
+      }
+
+      const success = await OrderModel.updateOrderStatus(orderId, "COMPLETED");
+      if (!success) {
+        throw new Error("Không thể xác nhận đã nhận hàng");
+      }
+
+      return await OrderModel.getOrderById(orderId, userId);
+    } catch (error) {
+      throw error;
+    }
+  }
+
   // Admin: Lấy tất cả đơn hàng
   static async getAllOrders(page, limit, status = null) {
     try {

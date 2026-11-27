@@ -46,7 +46,7 @@ export const updateOrderStatusValidation = [
   body("status")
     .notEmpty()
     .withMessage("Trạng thái đơn hàng không được để trống")
-    .isIn(["PENDING", "COMPLETED", "CANCELLED", "SHIPPING"])
+    .isIn(["PENDING", "PAID", "SHIPPING", "COMPLETED", "CANCELLED"])
     .withMessage("Trạng thái đơn hàng không hợp lệ"),
 ];
 

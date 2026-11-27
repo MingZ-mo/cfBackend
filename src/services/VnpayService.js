@@ -221,11 +221,12 @@ class VnpayService {
           });
 
           // Finalize nghiệp vụ bán hàng tại IPN success
+          await OrderModel.ensureOrderSnapshotColumns();
           await OrderModel.finalizeOrderAfterPayment(conn, orderId);
 
           const [existingReceipt] = await conn.query(
-            `SELECT id FROM receipts WHERE payment_id = ? LIMIT 1`,
-            [payment.payment_id],
+            `SELECT id FROM receipts WHERE order_id = ? OR payment_id = ? LIMIT 1 FOR UPDATE`,
+            [orderId, payment.payment_id],
           );
 
           if (existingReceipt.length === 0) {

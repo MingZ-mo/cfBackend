@@ -7,7 +7,7 @@ export const validateResult = (req, res, next) => {
     return res.status(400).json({
       status: "error",
       errors: errors.array().map((error) => ({
-        field: error.param,
+        field: error.path || error.param,
         message: error.msg,
       })),
     });

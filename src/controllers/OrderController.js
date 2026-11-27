@@ -55,8 +55,12 @@ class OrderController {
   static async getOrderById(req, res, next) {
     try {
       const orderId = req.params.id;
-      const userId =
-        req.user.roleId === 1 || req.user.roleId === 4 ? null : req.user.id;
+      const isAdminOrSale =
+        req.user.role?.code === "ADMIN" ||
+        req.user.role?.code === "SALE" ||
+        req.user.roleId === 1 ||
+        req.user.roleId === 4;
+      const userId = isAdminOrSale ? null : req.user.id;
 
       const order = await OrderService.getOrderById(orderId, userId);
       res.json({
@@ -78,6 +82,23 @@ class OrderController {
       res.json({
         success: true,
         message: "Hủy đơn hàng thành công",
+        data: order,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  // User: Xác nhận đã nhận hàng (SHIPPING -> COMPLETED)
+  static async confirmReceived(req, res, next) {
+    try {
+      const orderId = req.params.id;
+      const userId = req.user.id;
+
+      const order = await OrderService.confirmReceived(orderId, userId);
+      res.json({
+        success: true,
+        message: "Xác nhận đã nhận hàng thành công",
         data: order,
       });
     } catch (error) {
