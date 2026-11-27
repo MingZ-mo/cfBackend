@@ -159,10 +159,22 @@ export async function confirmPayment(paymentId) {
     }
 
     const order = orderRows[0];
-    if (order.status === "CANCELLED") {
+    if (order.status === "CANCELLED" || order.status === "COMPLETED") {
       const error = new Error(
-        "Đơn hàng đã bị hủy, không thể xác nhận thanh toán",
+        order.status === "CANCELLED"
+          ? "Đơn hàng đã bị hủy, không thể xác nhận thanh toán"
+          : "Đơn hàng đã hoàn thành trước đó",
       );
+      error.statusCode = 400;
+      throw error;
+    }
+
+    const [successPayments] = await conn.query(
+      `SELECT payment_id FROM payments WHERE order_id = ? AND status = 'SUCCESS' LIMIT 1`,
+      [order.id],
+    );
+    if (successPayments.length > 0) {
+      const error = new Error("Đơn hàng đã có giao dịch thanh toán thành công");
       error.statusCode = 400;
       throw error;
     }
@@ -259,11 +271,24 @@ export async function failPayment(paymentId) {
 
     await PaymentModel.updateStatusConn(conn, paymentId, "FAILED");
 
+    if (["VNPAY", "MOMO", "PAYPAL"].includes(payment.payment_method_code)) {
+      await conn.query(
+        `UPDATE payment_ewallet_details
+         SET response_code = COALESCE(response_code, 'ADMIN_FAILED')
+         WHERE payment_id = ?`,
+        [paymentId],
+      );
+    }
+
     if (order && order.status !== "CANCELLED") {
       if (!unfinalizedOnline) {
         await OrderModel.restockOrderItems(conn, order.id);
       }
       await PaymentModel.updateOrderStatusConn(conn, order.id, "CANCELLED");
+      await conn.query(
+        `UPDATE payments SET status = 'FAILED' WHERE order_id = ? AND status = 'PENDING'`,
+        [order.id],
+      );
     }
 
     await conn.commit();
