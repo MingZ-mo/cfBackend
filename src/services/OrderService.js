@@ -3,6 +3,11 @@ import * as CartModel from "../models/CartModel.js";
 import * as PaymentService from "./PaymentService.js";
 import * as AddressService from "./AddressService.js";
 import * as UserModel from "../models/UserModel.js";
+import {
+  isValidVietnamPhone,
+  normalizePhoneNumber,
+  VIETNAM_PHONE_ERROR_MESSAGE,
+} from "../utils/phone.js";
 
 class OrderService {
   // Tạo đơn hàng mới từ cart items được gửi lên
@@ -91,28 +96,35 @@ class OrderService {
       } else if (orderData.newAddress) {
         // Tạo địa chỉ mới
         const newAddressData = orderData.newAddress;
+        const receiverNameNew = String(newAddressData.receiverName || "").trim();
+        const normalizedNewPhone = normalizePhoneNumber(newAddressData.phoneNumber);
+        const fullAddressNew = String(newAddressData.fullAddress || "").trim();
 
         // Kiểm tra dữ liệu bắt buộc
-        if (
-          !newAddressData.receiverName ||
-          !newAddressData.phoneNumber ||
-          !newAddressData.fullAddress
-        ) {
-          throw new Error("Thông tin địa chỉ không đầy đủ");
+        if (!receiverNameNew || !normalizedNewPhone || !fullAddressNew) {
+          const error = new Error("Thông tin địa chỉ không đầy đủ");
+          error.statusCode = 400;
+          throw error;
+        }
+
+        if (!isValidVietnamPhone(normalizedNewPhone)) {
+          const error = new Error(VIETNAM_PHONE_ERROR_MESSAGE);
+          error.statusCode = 400;
+          throw error;
         }
 
         try {
           const createdAddress = await AddressService.createAddress(userId, {
-            receiverName: newAddressData.receiverName,
-            phoneNumber: newAddressData.phoneNumber,
-            fullAddress: newAddressData.fullAddress,
+            receiverName: receiverNameNew,
+            phoneNumber: normalizedNewPhone,
+            fullAddress: fullAddressNew,
             addressType: newAddressData.addressType || "home",
             isDefault: newAddressData.isDefault || false,
           });
           addressId = createdAddress.id;
           shipAddress = createdAddress.fullAddress;
-          receiverName = createdAddress.receiverName || newAddressData.receiverName;
-          receiverPhone = createdAddress.phoneNumber || newAddressData.phoneNumber;
+          receiverName = createdAddress.receiverName || receiverNameNew;
+          receiverPhone = createdAddress.phoneNumber || normalizedNewPhone;
         } catch (addressError) {
           throw new Error(`Lỗi khi tạo địa chỉ: ${addressError.message}`);
         }

@@ -12,12 +12,19 @@ const __dirname = path.dirname(__filename);
 
 const router = express.Router();
 
+const BACKEND_ROOT = path.resolve(__dirname, "../..");
 const DEFAULT_UPLOAD_PATH = path.resolve(
-  __dirname,
-  "../../../cfFrontend/frontend/asset/img/products",
+  BACKEND_ROOT,
+  "../cfFrontend/frontend/asset/img/products",
 );
-export const ABSOLUTE_UPLOAD_PATH =
-  process.env.ABSOLUTE_UPLOAD_PATH || DEFAULT_UPLOAD_PATH;
+const configuredUploadPath = process.env.ABSOLUTE_UPLOAD_PATH?.trim();
+
+// Hỗ trợ cả đường dẫn tương đối (từ cfBackend root) và đường dẫn tuyệt đối khi override qua env
+export const ABSOLUTE_UPLOAD_PATH = configuredUploadPath
+  ? path.isAbsolute(configuredUploadPath)
+    ? configuredUploadPath
+    : path.resolve(BACKEND_ROOT, configuredUploadPath)
+  : DEFAULT_UPLOAD_PATH;
 
 const ALLOWED_IMAGE_MIMES = new Set([
   "image/jpeg",

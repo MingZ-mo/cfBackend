@@ -18,10 +18,10 @@ router.post(
   CouponController.verifyCoupon
 );
 
-// Admin routes
+// Authenticated routes (user xem danh sách khuyến mãi hợp lệ; admin/sale xem đầy đủ để quản trị)
 const adminAuth = [authenticate, authorize("ADMIN", "SALE")];
 
-router.get("/",  CouponController.getAllCoupons);
+router.get("/", authenticate, CouponController.getAllCoupons);
 
 router.post(
   "/add",

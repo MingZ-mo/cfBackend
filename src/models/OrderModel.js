@@ -679,20 +679,35 @@ class OrderModel {
     params.push(limit, offset);
 
     const [orders] = await pool.query(query, params);
+    if (orders.length === 0) {
+      return orders;
+    }
+
+    const orderIds = orders.map((order) => order.id);
+    const placeholders = orderIds.map(() => "?").join(", ");
+    const [allItems] = await pool.query(
+      `SELECT oi.*,
+              COALESCE(oi.productName, p.name) as productName,
+              COALESCE(oi.imageUrl, p.imageUrl) as imageUrl,
+              COALESCE(oi.variantName, v.name) as variantName
+       FROM order_items oi
+       LEFT JOIN products p ON oi.productId = p.id
+       LEFT JOIN variants v ON oi.variantId = v.id
+       WHERE oi.orderId IN (${placeholders})
+       ORDER BY oi.id ASC`,
+      orderIds,
+    );
+
+    const itemsByOrderId = new Map();
+    for (const item of allItems) {
+      if (!itemsByOrderId.has(item.orderId)) {
+        itemsByOrderId.set(item.orderId, []);
+      }
+      itemsByOrderId.get(item.orderId).push(item);
+    }
 
     for (const order of orders) {
-      const [items] = await pool.query(
-        `SELECT oi.*,
-                COALESCE(oi.productName, p.name) as productName,
-                COALESCE(oi.imageUrl, p.imageUrl) as imageUrl,
-                COALESCE(oi.variantName, v.name) as variantName
-         FROM order_items oi
-         LEFT JOIN products p ON oi.productId = p.id
-         LEFT JOIN variants v ON oi.variantId = v.id
-         WHERE oi.orderId = ?`,
-        [order.id],
-      );
-      order.items = items;
+      order.items = itemsByOrderId.get(order.id) || [];
     }
 
     return orders;

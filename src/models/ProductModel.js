@@ -37,6 +37,52 @@ const escapeLikePattern = (value) =>
   String(value || "").replace(/[\\%_]/g, "\\$&");
 
 /**
+ * Gắn danh sách variants theo batch (2-step query) để tránh N+1 và giữ nguyên phân trang.
+ */
+async function attachVariantsToProducts(products) {
+  if (!Array.isArray(products) || products.length === 0) {
+    return products;
+  }
+
+  const productIds = products.map((product) => product.id);
+  const placeholders = productIds.map(() => "?").join(", ");
+  const [variantRows] = await pool.query(
+    `SELECT
+       id,
+       productId,
+       name,
+       additionalPrice
+     FROM variants
+     WHERE productId IN (${placeholders})
+     ORDER BY id ASC`,
+    productIds,
+  );
+
+  const variantsByProductId = new Map();
+  for (const variant of variantRows) {
+    if (!variantsByProductId.has(variant.productId)) {
+      variantsByProductId.set(variant.productId, []);
+    }
+    variantsByProductId.get(variant.productId).push(variant);
+  }
+
+  for (const product of products) {
+    const basePrice = Number(product.price || 0);
+    const productVariants = variantsByProductId.get(product.id) || [];
+    product.variants = productVariants.map(
+      ({ id, name, additionalPrice }) => ({
+        id,
+        name,
+        additionalPrice,
+        finalPrice: basePrice + Number(additionalPrice || 0),
+      }),
+    );
+  }
+
+  return products;
+}
+
+/**
  * Lấy danh sách tất cả sản phẩm
  */
 export async function getProducts(options = {}) {
@@ -46,22 +92,7 @@ export async function getProducts(options = {}) {
     `${PRODUCT_BASE_SELECT} ${whereClause} ORDER BY p.id DESC`,
   );
 
-  // Lấy variants cho từng sản phẩm
-  for (let product of rows) {
-    const [variants] = await pool.query(
-      `SELECT 
-        id,
-        name,
-        additionalPrice,
-        (? + COALESCE(additionalPrice, 0)) as finalPrice
-      FROM variants 
-      WHERE productId = ?`,
-      [product.price, product.id]
-    );
-    product.variants = variants;
-  }
-
-  return rows;
+  return attachVariantsToProducts(rows);
 }
 
 /**
@@ -75,22 +106,7 @@ export async function getProductsByCategory(categoryId) {
     [categoryId]
   );
 
-  // Lấy variants cho từng sản phẩm
-  for (let product of rows) {
-    const [variants] = await pool.query(
-      `SELECT 
-        id,
-        name,
-        additionalPrice,
-        (? + COALESCE(additionalPrice, 0)) as finalPrice
-      FROM variants 
-      WHERE productId = ?`,
-      [product.price, product.id]
-    );
-    product.variants = variants;
-  }
-
-  return rows;
+  return attachVariantsToProducts(rows);
 }
 
 /**
@@ -112,22 +128,7 @@ export async function searchProducts(keyword, page = 1, limit = 50, options = {}
     [searchTerm, searchTerm, searchTerm, safeLimit, offset],
   );
 
-  // Lấy variants cho từng sản phẩm
-  for (let product of rows) {
-    const [variants] = await pool.query(
-      `SELECT 
-        id,
-        name,
-        additionalPrice,
-        (? + COALESCE(additionalPrice, 0)) as finalPrice
-      FROM variants 
-      WHERE productId = ?`,
-      [product.price, product.id]
-    );
-    product.variants = variants;
-  }
-
-  return rows;
+  return attachVariantsToProducts(rows);
 }
 
 /**
@@ -144,23 +145,8 @@ export async function getProductById(id) {
     return null;
   }
 
-  const product = rows[0];
-
-  // Lấy variants của sản phẩm
-  const [variants] = await pool.query(
-    `SELECT 
-      id,
-      name,
-      additionalPrice,
-      (? + COALESCE(additionalPrice, 0)) as finalPrice
-    FROM variants 
-    WHERE productId = ?`,
-    [product.price, product.id]
-  );
-
-  product.variants = variants;
-
-  return product;
+  await attachVariantsToProducts(rows);
+  return rows[0];
 }
 
 

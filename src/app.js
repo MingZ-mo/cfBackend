@@ -32,7 +32,34 @@ import addressRoutes from "./routes/address.routes.js";
 const app = express();
 
 // Middleware
-app.use(cors());
+const rawFrontendUrls = process.env.FRONTEND_URL || "http://localhost:5173";
+const parsedOrigins = rawFrontendUrls
+  .split(",")
+  .map((origin) => origin.trim().replace(/\/+$/, ""))
+  .filter(Boolean);
+const allowedOrigins =
+  parsedOrigins.length > 0 ? parsedOrigins : ["http://localhost:5173"];
+
+app.use(
+  cors({
+    origin(origin, callback) {
+      // Cho phép request không có Origin header (curl, Postman, server-to-server, VNPay IPN)
+      if (!origin) {
+        return callback(null, true);
+      }
+
+      const normalizedOrigin = origin.replace(/\/+$/, "");
+      if (allowedOrigins.includes(normalizedOrigin)) {
+        return callback(null, true);
+      }
+
+      const corsError = new Error("Origin không được phép bởi chính sách CORS");
+      corsError.statusCode = 403;
+      return callback(corsError);
+    },
+    credentials: true,
+  }),
+);
 app.use(express.json());
 
 app.use(express.urlencoded({ extended: true }));
