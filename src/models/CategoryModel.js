@@ -1,4 +1,26 @@
 import { pool } from "../config/db.js";
+import {
+  buildParameterizedInsert,
+  buildParameterizedUpdate,
+} from "../utils/sqlHelpers.js";
+
+const ALLOWED_CATEGORY_COLUMNS = [
+  "name",
+  "description",
+  "parentId",
+  "isActive",
+];
+
+function normalizeCategoryData(data) {
+  if (!data || typeof data !== "object") {
+    return {};
+  }
+  const normalized = { ...data };
+  if (normalized.parentId === "") {
+    normalized.parentId = null;
+  }
+  return normalized;
+}
 
 /**
  * Lấy danh sách danh mục (dạng cây)
@@ -63,7 +85,12 @@ export async function getCategoryById(id) {
  * Tạo danh mục mới
  */
 export async function createCategory(data) {
-  const [result] = await pool.query("INSERT INTO categories SET ?", [data]);
+  const { sql, values } = buildParameterizedInsert(
+    "categories",
+    normalizeCategoryData(data),
+    ALLOWED_CATEGORY_COLUMNS,
+  );
+  const [result] = await pool.query(sql, values);
   return result.insertId;
 }
 
@@ -71,15 +98,29 @@ export async function createCategory(data) {
  * Cập nhật danh mục
  */
 export async function updateCategory(id, data) {
+  const normalizedData = normalizeCategoryData(data);
+
   // Kiểm tra không cho phép đặt parentId là chính nó
-  if (data.parentId && data.parentId === parseInt(id)) {
+  if (
+    normalizedData.parentId !== null &&
+    normalizedData.parentId !== undefined &&
+    Number(normalizedData.parentId) === Number.parseInt(id, 10)
+  ) {
     throw new Error("Danh mục không thể là danh mục cha của chính nó");
   }
 
-  const [result] = await pool.query("UPDATE categories SET ? WHERE id = ?", [
-    data,
+  const update = buildParameterizedUpdate(
+    "categories",
+    "id",
     id,
-  ]);
+    normalizedData,
+    ALLOWED_CATEGORY_COLUMNS,
+  );
+  if (!update) {
+    return false;
+  }
+
+  const [result] = await pool.query(update.sql, update.values);
   return result.affectedRows > 0;
 }
 

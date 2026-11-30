@@ -124,39 +124,78 @@ class ImportModel {
     return this.getImportById(id);
   }
 
-  // Xóa phiếu nhập hàng (chỉ xóa được khi chưa thanh toán)
+  // Xóa phiếu nhập hàng (chỉ xóa được khi chưa thanh toán và tồn kho còn đủ để hoàn tác)
   static async deleteImport(id) {
     const conn = await pool.getConnection();
     try {
       await conn.beginTransaction();
 
-      // Kiểm tra trạng thái thanh toán
+      // Khóa phiếu nhập và kiểm tra trạng thái thanh toán
       const [import_data] = await conn.query(
-        "SELECT payment_status FROM imports WHERE id = ?",
-        [id]
+        "SELECT payment_status FROM imports WHERE id = ? FOR UPDATE",
+        [id],
       );
 
       if (import_data.length === 0) {
-        throw new Error("Không tìm thấy phiếu nhập");
+        const error = new Error("Không tìm thấy phiếu nhập");
+        error.statusCode = 404;
+        throw error;
       }
 
-      if (import_data[0].payment_status === "paid") {
-        throw new Error("Không thể xóa phiếu nhập đã thanh toán");
+      if (String(import_data[0].payment_status || "").toLowerCase() === "paid") {
+        const error = new Error("Không thể xóa phiếu nhập đã thanh toán");
+        error.statusCode = 400;
+        throw error;
       }
 
-      // Lấy chi tiết để giảm số lượng trong inventory
+      // Lấy chi tiết và tổng hợp số lượng cần trừ theo sản phẩm
       const [details] = await conn.query(
         "SELECT product_id_imports, quantity FROM import_details WHERE import_id = ?",
-        [id]
+        [id],
       );
 
-      // Giảm số lượng trong inventory
+      const requiredByProduct = new Map();
       for (const detail of details) {
+        const productId = Number(detail.product_id_imports);
+        const qty = Number(detail.quantity || 0);
+        requiredByProduct.set(
+          productId,
+          (requiredByProduct.get(productId) || 0) + qty,
+        );
+      }
+
+      // Khóa các dòng inventories theo thứ tự tăng dần để tránh deadlock và tồn kho âm
+      const sortedProductIds = Array.from(requiredByProduct.keys()).sort(
+        (a, b) => a - b,
+      );
+      for (const productId of sortedProductIds) {
+        const requiredQty = requiredByProduct.get(productId);
+        if (requiredQty <= 0) continue;
+
+        const [invRows] = await conn.query(
+          "SELECT quantity FROM inventories WHERE productId = ? FOR UPDATE",
+          [productId],
+        );
+        const currentQty = Number(invRows[0]?.quantity || 0);
+        if (!invRows.length || currentQty < requiredQty) {
+          const error = new Error(
+            `Không thể xóa phiếu nhập vì tồn kho sản phẩm ID ${productId} chỉ còn ${currentQty}, nhỏ hơn số lượng cần hoàn tác (${requiredQty})`,
+          );
+          error.statusCode = 400;
+          throw error;
+        }
+      }
+
+      // Giảm số lượng trong inventory một cách an toàn
+      for (const productId of sortedProductIds) {
+        const requiredQty = requiredByProduct.get(productId);
+        if (requiredQty <= 0) continue;
+
         await conn.query(
-          `UPDATE inventories 
-           SET quantity = quantity - ? 
-           WHERE productId = ?`,
-          [detail.quantity, detail.product_id_imports]
+          `UPDATE inventories
+           SET quantity = quantity - ?
+           WHERE productId = ? AND quantity >= ?`,
+          [requiredQty, productId, requiredQty],
         );
       }
 

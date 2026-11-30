@@ -12,6 +12,7 @@ import {
   updateProfileValidation,
   changePasswordValidation,
   forgotPasswordValidation,
+  resetPasswordValidation,
 } from "../middlewares/authValidation.js";
 
 const router = express.Router();
@@ -54,7 +55,7 @@ router.post("/refresh", refreshTokenValidation, AuthController.refreshToken);
 
 /**
  * POST /auth/forgot-password
- * Reset mật khẩu bằng username → password = Sdt@123456
+ * Gửi liên kết đặt lại mật khẩu qua email (token dùng 1 lần, hiệu lực 15 phút)
  * Body: { username }
  */
 router.post(
@@ -62,6 +63,18 @@ router.post(
   forgotPasswordRateLimiter,
   forgotPasswordValidation,
   AuthController.forgotPassword,
+);
+
+/**
+ * POST /auth/reset-password
+ * Đặt lại mật khẩu bằng token nhận qua email
+ * Body: { token, newPassword, confirmPassword }
+ */
+router.post(
+  "/reset-password",
+  forgotPasswordRateLimiter,
+  resetPasswordValidation,
+  AuthController.resetPassword,
 );
 
 // ============================================

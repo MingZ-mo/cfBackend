@@ -1,4 +1,16 @@
 import { pool } from "../config/db.js";
+import { buildParameterizedUpdate } from "../utils/sqlHelpers.js";
+
+const ALLOWED_USER_UPDATE_COLUMNS = [
+  "name",
+  "email",
+  "username",
+  "phoneNumber",
+  "avatarUrl",
+  "roleId",
+  "isActive",
+  "password",
+];
 
 // ============================================
 // QUERIES DÙNG CHUNG (Auth + User module)
@@ -74,10 +86,17 @@ export async function createUser({
  * Cập nhật thông tin user (generic update)
  */
 export async function updateUser(id, data) {
-  const [result] = await pool.query("UPDATE users SET ? WHERE id = ?", [
-    data,
+  const update = buildParameterizedUpdate(
+    "users",
+    "id",
     id,
-  ]);
+    data,
+    ALLOWED_USER_UPDATE_COLUMNS,
+  );
+  if (!update) {
+    return false;
+  }
+  const [result] = await pool.query(update.sql, update.values);
   return result.affectedRows > 0;
 }
 

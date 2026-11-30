@@ -1,15 +1,17 @@
 import CouponService from "../services/CouponService.js";
 
 class CouponController {
-  // Lấy danh sách mã giảm giá (giới hạn field trả về cho khách hàng)
+  // Lấy danh sách mã giảm giá (Admin/Sale xem tất cả để quản trị; khách hàng chỉ thấy mã hợp lệ)
   static async getAllCoupons(req, res, next) {
     try {
-      const page = parseInt(req.query.page) || 1;
-      const limit = parseInt(req.query.limit) || 10;
-
-      const coupons = await CouponService.getAllCoupons(page, limit);
-      const total = coupons[0]?.total_count || 0;
+      const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+      const limit = Math.min(100, Math.max(1, parseInt(req.query.limit, 10) || 10));
       const isAdminOrSale = ["ADMIN", "SALE"].includes(req.user?.role?.code);
+
+      const coupons = await CouponService.getAllCoupons(page, limit, {
+        includeAll: isAdminOrSale,
+      });
+      const total = coupons[0]?.total_count || 0;
       const responseCoupons = isAdminOrSale
         ? coupons
         : coupons.map(({ id, code, discountPercent, validUntil }) => ({

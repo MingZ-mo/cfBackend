@@ -1,5 +1,40 @@
 import { pool } from "../config/db.js";
-import bcrypt from "bcryptjs";
+import crypto from "crypto";
+
+/**
+ * Băm refresh token bằng HMAC-SHA256 (tránh giới hạn cắt 72 byte của bcrypt với JWT)
+ * @param {string} refreshToken
+ * @returns {string} Hex digest
+ */
+export function hashRefreshToken(refreshToken) {
+  const secret = process.env.JWT_REFRESH_SECRET || process.env.JWT_SECRET;
+  if (!secret) {
+    throw new Error("JWT_SECRET hoặc JWT_REFRESH_SECRET chưa được cấu hình");
+  }
+  return crypto
+    .createHmac("sha256", secret)
+    .update(String(refreshToken))
+    .digest("hex");
+}
+
+/**
+ * So sánh refresh token với HMAC digest theo constant-time
+ * @param {string} refreshToken
+ * @param {string} storedHash
+ * @returns {boolean}
+ */
+export function verifyRefreshTokenHash(refreshToken, storedHash) {
+  if (!refreshToken || !storedHash) {
+    return false;
+  }
+  const expectedHex = hashRefreshToken(refreshToken);
+  const actualBuf = Buffer.from(String(storedHash), "utf8");
+  const expectedBuf = Buffer.from(expectedHex, "utf8");
+  if (actualBuf.length !== expectedBuf.length) {
+    return false;
+  }
+  return crypto.timingSafeEqual(actualBuf, expectedBuf);
+}
 
 /**
  * Tạo session mới khi login
@@ -19,7 +54,7 @@ export async function createSession(sessionData) {
   } = sessionData;
 
   // Hash refresh token trước khi lưu (bảo mật)
-  const refreshTokenHash = await bcrypt.hash(refreshToken, 10);
+  const refreshTokenHash = hashRefreshToken(refreshToken);
 
   const expiresAt = new Date();
   expiresAt.setDate(expiresAt.getDate() + expiresInDays);
@@ -74,7 +109,7 @@ export async function verifyRefreshToken(jwtId, refreshToken) {
   }
 
   // Verify hash
-  const isValid = await bcrypt.compare(
+  const isValid = verifyRefreshTokenHash(
     refreshToken,
     session.refresh_token_hash,
   );
@@ -159,7 +194,7 @@ export async function rotateRefreshToken(oldSessionId, newSessionData) {
       expiresInDays = 30,
     } = newSessionData;
 
-    const refreshTokenHash = await bcrypt.hash(refreshToken, 10);
+    const refreshTokenHash = hashRefreshToken(refreshToken);
     const expiresAt = new Date();
     expiresAt.setDate(expiresAt.getDate() + expiresInDays);
 

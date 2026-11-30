@@ -1,10 +1,13 @@
 import bcrypt from "bcryptjs";
+import crypto from "crypto";
 import jwt from "jsonwebtoken";
 import { v4 as uuidv4 } from "uuid";
 import { pool } from "../config/db.js";
 import * as UserModel from "../models/UserModel.js";
 import * as RoleModel from "../models/RoleModel.js";
 import * as SessionModel from "../models/SessionModel.js";
+import * as PasswordResetModel from "../models/PasswordResetModel.js";
+import * as EmailService from "./EmailService.js";
 
 /**
  * Generate access token và refresh token
@@ -495,16 +498,84 @@ export async function register(userData) {
   return newUser;
 }
 
+function getPrimaryFrontendUrl() {
+  const raw = String(process.env.FRONTEND_URL || "http://localhost:5173");
+  const first = raw
+    .split(",")
+    .map((origin) => origin.trim().replace(/\/+$/, ""))
+    .filter(Boolean)[0];
+  return first || "http://localhost:5173";
+}
+
 /**
- * Yêu cầu đặt lại mật khẩu (không tự ý đổi mật khẩu và không tiết lộ thông tin tài khoản qua API công khai).
- * @param {string} username - Username hoặc email
- * @returns {Object} - Thông báo chung
+ * Yêu cầu đặt lại mật khẩu: tạo token 1 lần (15 phút) và gửi email nếu có cấu hình SMTP.
+ * Luôn trả về thông báo chung để tránh lộ thông tin tài khoản.
+ * @param {string} identifier - Email hoặc username
  */
-export async function resetPasswordByUsername(username) {
-  // Không tự động reset mật khẩu thành SĐT@123456 hoặc trả hint khi chưa xác thực OTP/email token
-  void username;
-  return {
+export async function requestPasswordReset(identifier) {
+  const genericResponse = {
     message:
-      "Nếu tài khoản tồn tại, yêu cầu đặt lại mật khẩu đã được ghi nhận. Vui lòng kiểm tra kênh xác thực hoặc liên hệ quản trị viên để được cấp lại.",
+      "Nếu tài khoản tồn tại, liên kết đặt lại mật khẩu đã được gửi qua email (hiệu lực 15 phút).",
   };
+
+  const trimmed = String(identifier || "").trim();
+  if (!trimmed) {
+    return genericResponse;
+  }
+
+  let user = null;
+  if (trimmed.includes("@")) {
+    user = await UserModel.getUserByEmail(trimmed);
+  }
+  if (!user) {
+    user = await UserModel.getUserByUsername(trimmed);
+  }
+  if (!user && !trimmed.includes("@")) {
+    user = await UserModel.getUserByEmail(trimmed);
+  }
+
+  if (!user || Number(user.isActive) !== 1 || !user.email) {
+    return genericResponse;
+  }
+
+  const rawToken = crypto.randomBytes(32).toString("hex");
+  await PasswordResetModel.createPasswordResetToken({
+    userId: user.id,
+    rawToken,
+    expiresInMinutes: 15,
+  });
+
+  const resetUrl = `${getPrimaryFrontendUrl()}/reset-password?token=${encodeURIComponent(rawToken)}`;
+
+  try {
+    await EmailService.sendPasswordResetEmail({
+      to: user.email,
+      name: user.name,
+      resetUrl,
+      expiresMinutes: 15,
+    });
+  } catch (mailError) {
+    console.error("[AuthService] Lỗi gửi email đặt lại mật khẩu:", mailError);
+  }
+
+  return genericResponse;
+}
+
+/**
+ * Đặt lại mật khẩu bằng token dùng 1 lần và thu hồi các phiên đăng nhập cũ.
+ */
+export async function resetPasswordWithToken({ token, newPassword }) {
+  const hashedPassword = await bcrypt.hash(newPassword, 10);
+  await PasswordResetModel.consumeResetTokenAndChangePassword({
+    rawToken: token,
+    hashedPassword,
+  });
+
+  return {
+    message: "Đặt lại mật khẩu thành công. Vui lòng đăng nhập lại với mật khẩu mới.",
+  };
+}
+
+export async function resetPasswordByUsername(username) {
+  return requestPasswordReset(username);
 }

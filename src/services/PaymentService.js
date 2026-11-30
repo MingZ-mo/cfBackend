@@ -118,7 +118,6 @@ export async function createPayment(userId, data) {
  * Flow: khóa payment & order -> finalize kho/cart nếu là online chưa chốt -> payment SUCCESS -> order COMPLETED -> tạo receipt (idempotent)
  */
 export async function confirmPayment(paymentId) {
-  await OrderModel.ensureOrderSnapshotColumns();
   const conn = await pool.getConnection();
   try {
     await conn.beginTransaction();
@@ -199,8 +198,14 @@ export async function confirmPayment(paymentId) {
       preferredPayment: payment,
     });
 
-    if (order.status !== "COMPLETED") {
-      await PaymentModel.updateOrderStatusConn(conn, order.id, "COMPLETED");
+    const nextOrderStatus =
+      order.status === "PENDING"
+        ? "PAID"
+        : order.status === "SHIPPING"
+          ? "COMPLETED"
+          : order.status;
+    if (nextOrderStatus !== order.status) {
+      await PaymentModel.updateOrderStatusConn(conn, order.id, nextOrderStatus);
     }
 
     await conn.commit();
@@ -248,7 +253,7 @@ export async function failPayment(paymentId) {
     }
 
     const [orderRows] = await conn.query(
-      `SELECT id, status FROM orders WHERE id = ? FOR UPDATE`,
+      `SELECT id, status, couponId FROM orders WHERE id = ? FOR UPDATE`,
       [payment.order_id],
     );
     const order = orderRows[0] || null;
@@ -285,6 +290,7 @@ export async function failPayment(paymentId) {
         await OrderModel.restockOrderItems(conn, order.id);
       }
       await PaymentModel.updateOrderStatusConn(conn, order.id, "CANCELLED");
+      await OrderModel.releaseCouponUsage(conn, order.couponId);
       await conn.query(
         `UPDATE payments SET status = 'FAILED' WHERE order_id = ? AND status = 'PENDING'`,
         [order.id],

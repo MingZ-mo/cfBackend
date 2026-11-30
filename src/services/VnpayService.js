@@ -16,7 +16,7 @@ const vnpay = new VNPay({
   tmnCode: vnpayConfig.vnp_TmnCode,
   secureSecret: vnpayConfig.vnp_HashSecret,
   vnpayHost: vnpayConfig.vnp_Url,
-  testMode: true,
+  testMode: process.env.VNPAY_TEST_MODE !== "false",
   hashAlgorithm: "SHA512",
 });
 
@@ -93,6 +93,15 @@ class VnpayService {
     }
   }
 
+  static parseOrderIdFromTxnRef(txnRef) {
+    const rawOrderId = String(txnRef ?? "").split("_")[0].trim();
+    if (!/^\d+$/.test(rawOrderId)) {
+      return null;
+    }
+    const orderId = Number.parseInt(rawOrderId, 10);
+    return Number.isSafeInteger(orderId) && orderId > 0 ? orderId : null;
+  }
+
   /**
    * Xác thực và xử lý callback từ VNPay (return URL)
    */
@@ -109,7 +118,12 @@ class VnpayService {
     const amount = Number(vnpayReturnData.vnp_Amount) / 100;
     const transactionNo = vnpayReturnData.vnp_TransactionNo;
 
-    const orderId = parseInt(txnRef.split("_")[0]);
+    const orderId = VnpayService.parseOrderIdFromTxnRef(txnRef);
+    if (!orderId) {
+      const error = new Error("Mã giao dịch không hợp lệ");
+      error.statusCode = 400;
+      throw error;
+    }
 
     const payment = await PaymentModel.getByOrderId(orderId);
     if (!payment) {
@@ -163,7 +177,11 @@ class VnpayService {
       const responseCode = vnpayIpnData.vnp_ResponseCode;
       const txnRef = vnpayIpnData.vnp_TxnRef;
       const amount = Number(vnpayIpnData.vnp_Amount) / 100;
-      const orderId = parseInt(txnRef.split("_")[0]);
+      const orderId = VnpayService.parseOrderIdFromTxnRef(txnRef);
+      if (!orderId) {
+        console.warn("[VNPay][IPN] Invalid txnRef", { txnRef });
+        return { RspCode: "01", Message: "Order not found" };
+      }
 
       const order = await PaymentModel.getOrderById(orderId);
       if (!order) {
@@ -220,9 +238,10 @@ class VnpayService {
             paymentId: payment.payment_id,
           });
 
-          // Finalize nghiệp vụ bán hàng tại IPN success
-          await OrderModel.ensureOrderSnapshotColumns();
-          await OrderModel.finalizeOrderAfterPayment(conn, orderId);
+          // Finalize nghiệp vụ bán hàng tại IPN success -> chuyển trạng thái đơn sang PAID
+          await OrderModel.finalizeOrderAfterPayment(conn, orderId, {
+            targetStatus: "PAID",
+          });
 
           const [existingReceipt] = await conn.query(
             `SELECT id FROM receipts WHERE order_id = ? OR payment_id = ? LIMIT 1 FOR UPDATE`,
@@ -248,11 +267,6 @@ class VnpayService {
               responseCode,
               payment.payment_id,
             ],
-          );
-
-          await conn.query(
-            `UPDATE orders SET status = 'COMPLETED' WHERE id = ? AND status <> 'COMPLETED'`,
-            [orderId],
           );
 
           console.info("[VNPay][IPN] Order finalized", {

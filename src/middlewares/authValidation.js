@@ -196,14 +196,44 @@ export const changePasswordValidation = [
 ];
 
 /**
- * Validation cho forgot password (reset bằng username)
+ * Validation cho forgot password (gửi email đặt lại mật khẩu)
  */
 export const forgotPasswordValidation = [
   body("username")
     .trim()
     .notEmpty()
-    .withMessage("Username không được để trống")
-    .isLength({ min: 3, max: 50 })
-    .withMessage("Username phải có từ 3-50 ký tự"),
+    .withMessage("Email hoặc username không được để trống")
+    .isLength({ min: 3, max: 150 })
+    .withMessage("Email hoặc username phải từ 3-150 ký tự"),
+];
+
+/**
+ * Validation cho reset password bằng token qua email
+ */
+export const resetPasswordValidation = [
+  body("token")
+    .trim()
+    .notEmpty()
+    .withMessage("Token đặt lại mật khẩu không được để trống")
+    .matches(/^[a-fA-F0-9]{32,128}$/)
+    .withMessage("Token đặt lại mật khẩu không hợp lệ"),
+
+  body("newPassword")
+    .trim()
+    .notEmpty()
+    .withMessage("Mật khẩu mới không được để trống")
+    .isLength({ min: 6, max: 50 })
+    .withMessage("Mật khẩu mới phải có từ 6-50 ký tự"),
+
+  body("confirmPassword")
+    .trim()
+    .notEmpty()
+    .withMessage("Xác nhận mật khẩu không được để trống")
+    .custom((value, { req }) => {
+      if (value !== req.body.newPassword) {
+        throw new Error("Xác nhận mật khẩu không khớp");
+      }
+      return true;
+    }),
 ];
 

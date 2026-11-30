@@ -11,12 +11,11 @@ const router = express.Router();
 /**
  * GET /leave-types — Danh sách loại nghỉ phép
  * Query: ?isActive=true
- * Quyền: ADMIN, HRM
+ * Quyền: Mọi user đã đăng nhập (authenticate)
  */
 router.get(
   "/",
   authenticate,
-  authorize("ADMIN", "HRM"),
   LeaveTypeController.getAll,
 );
 

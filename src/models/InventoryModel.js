@@ -76,6 +76,9 @@ class InventoryModel {
 
   // Kiểm tra tồn kho nhiều sản phẩm
   static async checkInventory(productIds) {
+    if (!Array.isArray(productIds) || productIds.length === 0) {
+      return [];
+    }
     const [inventory] = await pool.query(
       `SELECT i.*, p.name as product_name
        FROM inventories i
@@ -88,7 +91,23 @@ class InventoryModel {
 
   // Kiểm tra đủ số lượng tồn kho cho danh sách sản phẩm
   static async checkInventoryAvailability(items) {
-    const productIds = items.map((item) => item.productId);
+    if (!Array.isArray(items) || items.length === 0) {
+      return {
+        available: true,
+        unavailableItems: [],
+      };
+    }
+
+    const productIds = items
+      .map((item) => item?.productId)
+      .filter((id) => id !== undefined && id !== null);
+    if (productIds.length === 0) {
+      return {
+        available: true,
+        unavailableItems: [],
+      };
+    }
+
     const [inventory] = await pool.query(
       `SELECT i.productId, i.quantity
        FROM inventories i

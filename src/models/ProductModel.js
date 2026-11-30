@@ -1,4 +1,18 @@
 import { pool } from "../config/db.js";
+import {
+  buildParameterizedInsert,
+  buildParameterizedUpdate,
+} from "../utils/sqlHelpers.js";
+
+const ALLOWED_PRODUCT_COLUMNS = [
+  "name",
+  "description",
+  "price",
+  "imageUrl",
+  "categoryId",
+  "supplierId",
+  "isActive",
+];
 
 const PRODUCT_BASE_SELECT = `
   SELECT
@@ -177,9 +191,12 @@ export async function createProduct(data) {
     await connection.beginTransaction();
 
     // Thêm sản phẩm
-    const [result] = await connection.query("INSERT INTO products SET ?", [
+    const { sql, values } = buildParameterizedInsert(
+      "products",
       data,
-    ]);
+      ALLOWED_PRODUCT_COLUMNS,
+    );
+    const [result] = await connection.query(sql, values);
     const productId = result.insertId;
 
     // Khởi tạo inventory với số lượng 0
@@ -202,10 +219,17 @@ export async function createProduct(data) {
  * Cập nhật thông tin sản phẩm
  */
 export async function updateProduct(id, data) {
-  const [result] = await pool.query("UPDATE products SET ? WHERE id = ?", [
-    data,
+  const update = buildParameterizedUpdate(
+    "products",
+    "id",
     id,
-  ]);
+    data,
+    ALLOWED_PRODUCT_COLUMNS,
+  );
+  if (!update) {
+    return false;
+  }
+  const [result] = await pool.query(update.sql, update.values);
   return result.affectedRows > 0;
 }
 

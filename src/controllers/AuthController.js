@@ -326,7 +326,7 @@ export async function revokeSession(req, res, next) {
 
 /**
  * POST /auth/forgot-password
- * Reset mật khẩu bằng username → password = Sdt@123456
+ * Gửi email chứa liên kết đặt lại mật khẩu (token 15 phút)
  */
 export async function forgotPassword(req, res, next) {
   try {
@@ -338,8 +338,8 @@ export async function forgotPassword(req, res, next) {
       });
     }
 
-    const { username } = req.body;
-    const result = await AuthService.resetPasswordByUsername(username);
+    const identifier = req.body.username || req.body.email;
+    const result = await AuthService.requestPasswordReset(identifier);
 
     res.json({
       success: true,
@@ -347,6 +347,39 @@ export async function forgotPassword(req, res, next) {
     });
   } catch (error) {
     res.status(400).json({
+      success: false,
+      error: "Đặt lại mật khẩu thất bại",
+      message: error.message,
+    });
+  }
+}
+
+/**
+ * POST /auth/reset-password
+ * Đặt lại mật khẩu mới bằng token hợp lệ
+ */
+export async function resetPassword(req, res, next) {
+  try {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) {
+      return res.status(400).json({
+        error: "Validation failed",
+        errors: errors.array(),
+      });
+    }
+
+    const { token, newPassword } = req.body;
+    const result = await AuthService.resetPasswordWithToken({
+      token,
+      newPassword,
+    });
+
+    res.json({
+      success: true,
+      message: result.message,
+    });
+  } catch (error) {
+    res.status(error.statusCode || 400).json({
       success: false,
       error: "Đặt lại mật khẩu thất bại",
       message: error.message,

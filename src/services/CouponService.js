@@ -2,104 +2,87 @@ import CouponModel from "../models/CouponModel.js";
 
 class CouponService {
   // Lấy danh sách mã giảm giá
-  static async getAllCoupons(page, limit) {
-    try {
-      return await CouponModel.getAllCoupons(page, limit);
-    } catch (error) {
-      throw error;
-    }
+  static async getAllCoupons(page, limit, options = {}) {
+    return await CouponModel.getAllCoupons(page, limit, options);
   }
 
   // Kiểm tra mã giảm giá hợp lệ
   static async verifyCoupon(code) {
-    try {
-      const coupon = await CouponModel.verifyCoupon(code);
-      if (!coupon) {
-        throw new Error("Mã giảm giá không hợp lệ hoặc đã hết hạn");
-      }
-      return coupon;
-    } catch (error) {
+    const coupon = await CouponModel.verifyCoupon(code);
+    if (!coupon) {
+      const error = new Error(
+        "Mã giảm giá không hợp lệ, đã hết hạn hoặc đã hết lượt sử dụng",
+      );
+      error.statusCode = 400;
       throw error;
     }
+    return coupon;
   }
 
   // Tạo mã giảm giá mới
   static async createCoupon(couponData) {
-    try {
-      // Validate ngày bắt đầu và kết thúc
-      const validFrom = new Date(couponData.validFrom);
-      const validUntil = new Date(couponData.validUntil);
+    const validFrom = new Date(couponData.validFrom);
+    const validUntil = new Date(couponData.validUntil);
 
-      if (validFrom > validUntil) {
-        throw new Error("Ngày bắt đầu phải trước ngày kết thúc");
-      }
-
-      if (couponData.discountPercent <= 0 || couponData.discountPercent > 100) {
-        throw new Error("Phần trăm giảm giá phải từ 1 đến 100");
-      }
-
-      return await CouponModel.createCoupon({
-        ...couponData,
-        validFrom,
-        validUntil,
-      });
-    } catch (error) {
-      if (error.message === "Mã giảm giá đã tồn tại") {
-        throw error;
-      }
-      throw new Error("Không thể tạo mã giảm giá");
+    if (validFrom > validUntil) {
+      const error = new Error("Ngày bắt đầu phải trước ngày kết thúc");
+      error.statusCode = 400;
+      throw error;
     }
+
+    if (
+      Number(couponData.discountPercent) <= 0 ||
+      Number(couponData.discountPercent) > 100
+    ) {
+      const error = new Error("Phần trăm giảm giá phải từ 1 đến 100");
+      error.statusCode = 400;
+      throw error;
+    }
+
+    return await CouponModel.createCoupon({
+      ...couponData,
+      validFrom,
+      validUntil,
+    });
   }
 
   // Cập nhật mã giảm giá
   static async updateCoupon(id, couponData) {
-    try {
-
-      if (couponData.validFrom && couponData.validUntil) {
-        const validFrom = new Date(couponData.validFrom);
-        const validUntil = new Date(couponData.validUntil);
-
-        if (validFrom > validUntil) {
-          throw new Error("Ngày bắt đầu phải trước ngày kết thúc");
-        }
-      }
-
-      if (
-        couponData.discountPercent &&
-        (couponData.discountPercent <= 0 || couponData.discountPercent > 100)
-      ) {
-        throw new Error("Phần trăm giảm giá phải từ 1 đến 100");
-      }
-
-      return await CouponModel.updateCoupon(id, {
-        ...couponData,
-      });
-    } catch (error) {
-      if (
-        error.message === "Mã giảm giá đã tồn tại" ||
-        error.message === "Không tìm thấy mã giảm giá"
-      ) {
-        throw error;
-      }
-      throw new Error("Không thể cập nhật mã giảm giá");
+    const payload = { ...couponData };
+    if (payload.validFrom !== undefined) {
+      payload.validFrom = new Date(payload.validFrom);
     }
+    if (payload.validUntil !== undefined) {
+      payload.validUntil = new Date(payload.validUntil);
+    }
+
+    if (
+      payload.validFrom &&
+      payload.validUntil &&
+      payload.validFrom > payload.validUntil
+    ) {
+      const error = new Error("Ngày bắt đầu phải trước ngày kết thúc");
+      error.statusCode = 400;
+      throw error;
+    }
+
+    if (
+      payload.discountPercent !== undefined &&
+      (Number(payload.discountPercent) <= 0 ||
+        Number(payload.discountPercent) > 100)
+    ) {
+      const error = new Error("Phần trăm giảm giá phải từ 1 đến 100");
+      error.statusCode = 400;
+      throw error;
+    }
+
+    return await CouponModel.updateCoupon(id, payload);
   }
 
   // Xóa mã giảm giá
   static async deleteCoupon(id) {
-    try {
-      await CouponModel.deleteCoupon(id);
-      return true;
-    } catch (error) {
-      if (
-        error.message ===
-          "Không thể xóa mã giảm giá đang được sử dụng trong đơn hàng" ||
-        error.message === "Không tìm thấy mã giảm giá"
-      ) {
-        throw error;
-      }
-      throw new Error("Không thể xóa mã giảm giá");
-    }
+    await CouponModel.deleteCoupon(id);
+    return true;
   }
 }
 

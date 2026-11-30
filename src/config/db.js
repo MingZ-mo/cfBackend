@@ -8,13 +8,13 @@ export const pool = mysql.createPool({
   database: process.env.DB_NAME || "ecommerce_coffee",
   waitForConnections: true,
   connectionLimit: 100,
-  connectTimeout: 10000000,
+  connectTimeout: 10000,
   queueLimit: 0,
 });
 
-//Thông báo kết nối mysql thành công
+// Kiểm tra kết nối MySQL mà không giữ connection thừa
 pool
-  .getConnection()
+  .query("SELECT 1")
   .then(() => {
     console.log("Kết nối MySQL thành công!");
   })

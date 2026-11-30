@@ -16,90 +16,6 @@ const PAYMENT_METHOD_TO_RECEIPT = {
   PAYPAL: "paypal",
 };
 
-let snapshotColumnsPromise = null;
-
-async function ensureOrderSnapshotColumns() {
-  if (!snapshotColumnsPromise) {
-    snapshotColumnsPromise = (async () => {
-      const checks = [
-        {
-          table: "orders",
-          column: "receiverName",
-          ddl: "ALTER TABLE orders ADD COLUMN receiverName VARCHAR(191) NULL AFTER shipAddress",
-        },
-        {
-          table: "orders",
-          column: "receiverPhone",
-          ddl: "ALTER TABLE orders ADD COLUMN receiverPhone VARCHAR(30) NULL AFTER receiverName",
-        },
-        {
-          table: "order_items",
-          column: "productName",
-          ddl: "ALTER TABLE order_items ADD COLUMN productName VARCHAR(191) NULL AFTER variantId",
-        },
-        {
-          table: "order_items",
-          column: "variantName",
-          ddl: "ALTER TABLE order_items ADD COLUMN variantName VARCHAR(191) NULL AFTER productName",
-        },
-        {
-          table: "order_items",
-          column: "imageUrl",
-          ddl: "ALTER TABLE order_items ADD COLUMN imageUrl VARCHAR(255) NULL AFTER variantName",
-        },
-      ];
-
-      for (const item of checks) {
-        const [rows] = await pool.query(
-          `SELECT 1 FROM INFORMATION_SCHEMA.COLUMNS
-           WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?
-           LIMIT 1`,
-          [item.table, item.column],
-        );
-        if (rows.length === 0) {
-          await pool.query(item.ddl);
-        }
-      }
-
-      // Nới rộng độ chính xác cột amount để không tràn khi đơn hàng >= 100 triệu
-      const precisionChecks = [
-        {
-          table: "receipts",
-          column: "amount",
-          minPrecision: 18,
-          ddl: "ALTER TABLE receipts MODIFY COLUMN amount DECIMAL(18,2) NOT NULL",
-        },
-        {
-          table: "payments",
-          column: "amount",
-          minPrecision: 18,
-          ddl: "ALTER TABLE payments MODIFY COLUMN amount DECIMAL(18,2) NOT NULL",
-        },
-      ];
-
-      for (const item of precisionChecks) {
-        const [rows] = await pool.query(
-          `SELECT NUMERIC_PRECISION
-           FROM INFORMATION_SCHEMA.COLUMNS
-           WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?
-           LIMIT 1`,
-          [item.table, item.column],
-        );
-        if (
-          rows.length > 0 &&
-          Number(rows[0].NUMERIC_PRECISION || 0) < item.minPrecision
-        ) {
-          await pool.query(item.ddl);
-        }
-      }
-    })().catch((err) => {
-      snapshotColumnsPromise = null;
-      throw err;
-    });
-  }
-  return snapshotColumnsPromise;
-}
-
 async function getLatestPaymentForOrder(conn, orderId, forUpdate = false) {
   const lockClause = forUpdate ? " FOR UPDATE" : "";
   const [paymentRows] = await conn.query(
@@ -300,6 +216,116 @@ async function syncPaymentAndReceiptOnPaidOrCompleted(
   }
 }
 
+async function applyCouponInTransaction(
+  conn,
+  couponId,
+  baseSubtotal,
+  { throwIfInvalid = true } = {},
+) {
+  let totalAmount = Math.max(0, Math.round(baseSubtotal));
+  if (!couponId) {
+    return { totalAmount, verifiedCouponId: null };
+  }
+
+  const [couponRows] = await conn.query(
+    `SELECT id, discountPercent
+     FROM coupons
+     WHERE id = ?
+       AND isActive = 1
+       AND validFrom <= NOW()
+       AND validUntil >= NOW()
+       AND (usageLimit IS NULL OR usageLimit <= 0 OR usedCount < usageLimit)
+     FOR UPDATE`,
+    [couponId],
+  );
+
+  if (couponRows.length === 0) {
+    if (throwIfInvalid) {
+      const error = new Error(
+        "Mã giảm giá không hợp lệ, đã hết hạn hoặc đã hết lượt sử dụng",
+      );
+      error.statusCode = 400;
+      throw error;
+    }
+    return { totalAmount, verifiedCouponId: null };
+  }
+
+  const [incrementRes] = await conn.query(
+    `UPDATE coupons
+     SET usedCount = usedCount + 1
+     WHERE id = ?
+       AND (usageLimit IS NULL OR usageLimit <= 0 OR usedCount < usageLimit)`,
+    [couponRows[0].id],
+  );
+
+  if (incrementRes.affectedRows === 0) {
+    if (throwIfInvalid) {
+      const error = new Error("Mã giảm giá đã hết lượt sử dụng");
+      error.statusCode = 400;
+      throw error;
+    }
+    return { totalAmount, verifiedCouponId: null };
+  }
+
+  const discount = Math.min(
+    totalAmount,
+    Math.round((totalAmount * Number(couponRows[0].discountPercent)) / 100),
+  );
+  totalAmount = Math.max(0, totalAmount - discount);
+
+  return {
+    totalAmount,
+    verifiedCouponId: couponRows[0].id,
+  };
+}
+
+async function releaseCouponUsage(conn, couponId) {
+  if (!couponId) {
+    return;
+  }
+  await conn.query(
+    `UPDATE coupons
+     SET usedCount = GREATEST(0, usedCount - 1)
+     WHERE id = ?`,
+    [couponId],
+  );
+}
+
+async function attachItemsToOrders(orders) {
+  if (!Array.isArray(orders) || orders.length === 0) {
+    return orders;
+  }
+
+  const orderIds = orders.map((order) => order.id);
+  const placeholders = orderIds.map(() => "?").join(", ");
+  const [allItems] = await pool.query(
+    `SELECT oi.*,
+            COALESCE(oi.productName, p.name) as productName,
+            COALESCE(oi.imageUrl, p.imageUrl) as imageUrl,
+            COALESCE(oi.variantName, v.name) as variantName
+     FROM order_items oi
+     LEFT JOIN products p ON oi.productId = p.id
+     LEFT JOIN variants v ON oi.variantId = v.id
+     WHERE oi.orderId IN (${placeholders})
+     ORDER BY oi.id ASC`,
+    orderIds,
+  );
+
+  const itemsByOrderId = new Map();
+  for (const item of allItems) {
+    if (!itemsByOrderId.has(item.orderId)) {
+      itemsByOrderId.set(item.orderId, []);
+    }
+    itemsByOrderId.get(item.orderId).push(item);
+  }
+
+  for (const order of orders) {
+    order.items = itemsByOrderId.get(order.id) || [];
+  }
+
+  return orders;
+}
+
 class OrderModel {
   static async cancelOrderInTransaction(conn, orderId, userId, options = {}) {
     const { restock = undefined } = options;
@@ -343,12 +369,13 @@ class OrderModel {
       orderId,
     ]);
 
+    await releaseCouponUsage(conn, order.couponId);
+
     return true;
   }
 
   // Tạo đơn hàng mới từ cart items (tính lại giá & trừ kho nguyên tử từ DB)
   static async createOrder(userId, orderData, cartItems, options = {}) {
-    await ensureOrderSnapshotColumns();
     const { finalizeSale = true } = options;
     const conn = await pool.getConnection();
     try {
@@ -414,29 +441,11 @@ class OrderModel {
         });
       }
 
-      // Kiểm tra chặt chẽ coupon và tính tổng tiền không âm
-      let totalAmount = Math.max(0, Math.round(subtotal));
-      let verifiedCouponId = null;
-
-      if (orderData.couponId) {
-        const [coupon] = await conn.query(
-          `SELECT id, discountPercent
-           FROM coupons
-           WHERE id = ? AND isActive = 1 AND validFrom <= NOW() AND validUntil >= NOW()`,
-          [orderData.couponId],
-        );
-
-        if (coupon.length === 0) {
-          throw new Error("Mã giảm giá không hợp lệ hoặc đã hết hạn");
-        }
-
-        verifiedCouponId = coupon[0].id;
-        const discount = Math.min(
-          totalAmount,
-          Math.round((totalAmount * Number(coupon[0].discountPercent)) / 100),
-        );
-        totalAmount = Math.max(0, totalAmount - discount);
-      }
+      // Kiểm tra chặt chẽ coupon (isActive, thời hạn, usageLimit) và giữ lượt dùng trong transaction
+      const { totalAmount, verifiedCouponId } =
+        await applyCouponInTransaction(conn, orderData.couponId, subtotal, {
+          throwIfInvalid: true,
+        });
 
       const [order] = await conn.query(
         `INSERT INTO orders (userId, totalAmount, orderDate, shipAddress, receiverName, receiverPhone, address_id, status, couponId)
@@ -530,7 +539,7 @@ class OrderModel {
 
   // Finalize đơn hàng sau khi thanh toán online thành công (idempotent + trừ kho nguyên tử)
   static async finalizeOrderAfterPayment(conn, orderId, options = {}) {
-    const { targetStatus = "COMPLETED" } = options;
+    const { targetStatus = "PAID" } = options;
     const [orderRows] = await conn.query(
       `SELECT id, userId, status FROM orders WHERE id = ? FOR UPDATE`,
       [orderId],
@@ -542,7 +551,7 @@ class OrderModel {
 
     const order = orderRows[0];
 
-    if (order.status === "COMPLETED") {
+    if (["PAID", "SHIPPING", "COMPLETED"].includes(order.status)) {
       return { alreadyFinalized: true };
     }
 
@@ -560,24 +569,35 @@ class OrderModel {
     return { alreadyFinalized: false };
   }
 
-  // Lấy danh sách đơn hàng của user
+  // Lấy danh sách đơn hàng của user (kèm payment info và items batch, tránh N+1 query)
   static async getOrdersByUser(userId, page = 1, limit = 10) {
     const offset = (page - 1) * limit;
     const [orders] = await pool.query(
       `SELECT o.id, o.totalAmount, o.orderDate, o.status, o.couponId, o.shipAddress,
+              lp.payment_id AS paymentId,
+              lp.status AS paymentStatus,
+              lpm.code AS paymentMethodCode,
+              lpm.name AS paymentMethodName,
               (SELECT COUNT(*) FROM orders WHERE userId = ?) as total_count
        FROM orders o
+       LEFT JOIN payments lp ON lp.payment_id = (
+         SELECT p2.payment_id
+         FROM payments p2
+         WHERE p2.order_id = o.id
+         ORDER BY p2.created_at DESC, p2.payment_id DESC
+         LIMIT 1
+       )
+       LEFT JOIN payment_methods lpm ON lpm.payment_method_id = lp.payment_method_id
        WHERE o.userId = ?
        ORDER BY o.orderDate DESC
        LIMIT ? OFFSET ?`,
       [userId, userId, limit, offset],
     );
-    return orders;
+    return attachItemsToOrders(orders);
   }
 
   // Lấy chi tiết đơn hàng (ưu tiên snapshot lưu tại thời điểm đặt)
   static async getOrderById(orderId, userId = null) {
-    await ensureOrderSnapshotColumns();
     let query = `SELECT o.*,
                         COALESCE(o.receiverName, u.name) as customerName,
                         u.email,
@@ -646,7 +666,6 @@ class OrderModel {
 
   // Admin: Lấy tất cả đơn hàng
   static async getAllOrders(page = 1, limit = 10, status = null) {
-    await ensureOrderSnapshotColumns();
     const offset = (page - 1) * limit;
     let query = `SELECT o.id, o.totalAmount, o.orderDate, o.status, o.couponId, o.shipAddress,
                         COALESCE(o.receiverName, u.name) as customerName,
@@ -679,49 +698,17 @@ class OrderModel {
     params.push(limit, offset);
 
     const [orders] = await pool.query(query, params);
-    if (orders.length === 0) {
-      return orders;
-    }
-
-    const orderIds = orders.map((order) => order.id);
-    const placeholders = orderIds.map(() => "?").join(", ");
-    const [allItems] = await pool.query(
-      `SELECT oi.*,
-              COALESCE(oi.productName, p.name) as productName,
-              COALESCE(oi.imageUrl, p.imageUrl) as imageUrl,
-              COALESCE(oi.variantName, v.name) as variantName
-       FROM order_items oi
-       LEFT JOIN products p ON oi.productId = p.id
-       LEFT JOIN variants v ON oi.variantId = v.id
-       WHERE oi.orderId IN (${placeholders})
-       ORDER BY oi.id ASC`,
-      orderIds,
-    );
-
-    const itemsByOrderId = new Map();
-    for (const item of allItems) {
-      if (!itemsByOrderId.has(item.orderId)) {
-        itemsByOrderId.set(item.orderId, []);
-      }
-      itemsByOrderId.get(item.orderId).push(item);
-    }
-
-    for (const order of orders) {
-      order.items = itemsByOrderId.get(order.id) || [];
-    }
-
-    return orders;
+    return attachItemsToOrders(orders);
   }
 
   // Admin: Cập nhật trạng thái đơn hàng theo ma trận chuyển trạng thái hợp lệ
   static async updateOrderStatus(orderId, newStatus) {
-    await ensureOrderSnapshotColumns();
     const conn = await pool.getConnection();
     try {
       await conn.beginTransaction();
 
       const [order] = await conn.query(
-        `SELECT id, userId, status, totalAmount FROM orders WHERE id = ? FOR UPDATE`,
+        `SELECT id, userId, status, totalAmount, couponId FROM orders WHERE id = ? FOR UPDATE`,
         [orderId],
       );
 
@@ -766,6 +753,8 @@ class OrderModel {
            WHERE order_id = ? AND status IN ('PENDING', 'SUCCESS')`,
           [orderId],
         );
+
+        await releaseCouponUsage(conn, currentOrder.couponId);
       } else {
         if (unfinalizedOnline) {
           await deductInventoryAndClearCartForOrder(
@@ -804,10 +793,9 @@ class OrderModel {
   static restockOrderItems = restockOrderItems;
   static syncPaymentAndReceiptOnPaidOrCompleted =
     syncPaymentAndReceiptOnPaidOrCompleted;
-  static ensureOrderSnapshotColumns = ensureOrderSnapshotColumns;
+  static releaseCouponUsage = releaseCouponUsage;
 
   static async createOrderFromExisting(order, items) {
-    await ensureOrderSnapshotColumns();
     const conn = await pool.getConnection();
     try {
       await conn.beginTransaction();
@@ -870,26 +858,10 @@ class OrderModel {
         });
       }
 
-      let totalAmount = Math.max(0, Math.round(subtotal));
-      let verifiedCouponId = null;
-
-      if (order.couponId) {
-        const [coupon] = await conn.query(
-          `SELECT id, discountPercent
-           FROM coupons
-           WHERE id = ? AND isActive = 1 AND validFrom <= NOW() AND validUntil >= NOW()`,
-          [order.couponId],
-        );
-
-        if (coupon.length > 0) {
-          verifiedCouponId = coupon[0].id;
-          const discount = Math.min(
-            totalAmount,
-            Math.round((totalAmount * Number(coupon[0].discountPercent)) / 100),
-          );
-          totalAmount = Math.max(0, totalAmount - discount);
-        }
-      }
+      const { totalAmount, verifiedCouponId } =
+        await applyCouponInTransaction(conn, order.couponId, subtotal, {
+          throwIfInvalid: false,
+        });
 
       const [newOrder] = await conn.query(
         `INSERT INTO orders (userId, totalAmount, orderDate, shipAddress, receiverName, receiverPhone, address_id, status, couponId)

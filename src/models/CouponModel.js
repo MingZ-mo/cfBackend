@@ -1,25 +1,43 @@
 import { pool } from "../config/db.js";
 
+function normalizeUsageLimit(value) {
+  if (value === undefined || value === null || value === "") {
+    return null;
+  }
+  const parsed = Number.parseInt(value, 10);
+  if (!Number.isInteger(parsed) || parsed <= 0) {
+    return null;
+  }
+  return parsed;
+}
+
 class CouponModel {
-  // Lấy danh sách mã giảm giá còn hiệu lực (lọc trong SQL trước khi phân trang)
-  static async getAllCoupons(page = 1, limit = 10) {
-    const safeLimit = Math.max(1, Number(limit) || 10);
+  // Lấy danh sách mã giảm giá (Admin/Sale thấy tất cả; khách hàng chỉ thấy mã hợp lệ)
+  static async getAllCoupons(page = 1, limit = 10, { includeAll = false } = {}) {
+    const safeLimit = Math.min(100, Math.max(1, Number(limit) || 10));
     const safePage = Math.max(1, Number(page) || 1);
     const offset = (safePage - 1) * safeLimit;
+
+    const whereClause = includeAll
+      ? ""
+      : `WHERE isActive = 1
+           AND validFrom <= NOW()
+           AND validUntil >= NOW()
+           AND (usageLimit IS NULL OR usageLimit <= 0 OR usedCount < usageLimit)`;
+
+    const orderClause = includeAll ? "ORDER BY id DESC" : "ORDER BY validUntil DESC";
 
     const [coupons] = await pool.query(
       `SELECT *,
               COUNT(*) OVER() as total_count
        FROM coupons
-       WHERE isActive = 1
-         AND validFrom <= NOW()
-         AND validUntil >= NOW()
-       ORDER BY validUntil DESC
+       ${whereClause}
+       ${orderClause}
        LIMIT ? OFFSET ?`,
-      [safeLimit, offset]
+      [safeLimit, offset],
     );
     return coupons;
-  };
+  }
 
   // Lấy chi tiết mã giảm giá
   static async getCouponById(id) {
@@ -31,29 +49,35 @@ class CouponModel {
 
   // Kiểm tra mã giảm giá tồn tại
   static async checkCodeExists(code, excludeId = null) {
+    const normalizedCode = String(code || "").trim().toUpperCase();
     const [result] = await pool.query(
       "SELECT id FROM coupons WHERE code = ? AND id != COALESCE(?, -1)",
-      [code, excludeId]
+      [normalizedCode, excludeId],
     );
     return result.length > 0;
   }
 
-  // Kiểm tra mã giảm giá hợp lệ
+  // Kiểm tra mã giảm giá hợp lệ (kể cả trạng thái, thời hạn và usageLimit)
   static async verifyCoupon(code) {
     const [coupon] = await pool.query(
       `SELECT * FROM coupons
        WHERE code = ?
          AND isActive = 1
          AND validFrom <= NOW()
-         AND validUntil >= NOW()`,
-      [String(code || "").trim().toUpperCase()]
+         AND validUntil >= NOW()
+         AND (usageLimit IS NULL OR usageLimit <= 0 OR usedCount < usageLimit)`,
+      [String(code || "").trim().toUpperCase()],
     );
     return coupon[0];
   }
 
   // Tạo mã giảm giá mới
   static async createCoupon(couponData) {
-    const { code, discountPercent, validFrom, validUntil } = couponData;
+    const code = String(couponData.code || "").trim().toUpperCase();
+    const { discountPercent, validFrom, validUntil } = couponData;
+    const isActive =
+      couponData.isActive === undefined ? 1 : couponData.isActive ? 1 : 0;
+    const usageLimit = normalizeUsageLimit(couponData.usageLimit);
 
     // Kiểm tra code đã tồn tại
     const codeExists = await this.checkCodeExists(code);
@@ -62,9 +86,9 @@ class CouponModel {
     }
 
     const [result] = await pool.query(
-      `INSERT INTO coupons (code, discountPercent, validFrom, validUntil)
-       VALUES (?, ?, ?, ?)`,
-      [code, discountPercent, validFrom, validUntil]
+      `INSERT INTO coupons (code, discountPercent, validFrom, validUntil, isActive, usageLimit, usedCount)
+       VALUES (?, ?, ?, ?, ?, ?, 0)`,
+      [code, discountPercent, validFrom, validUntil, isActive, usageLimit],
     );
 
     return this.getCouponById(result.insertId);
@@ -78,9 +102,14 @@ class CouponModel {
       throw new Error("Không tìm thấy mã giảm giá");
     }
 
+    const normalizedCode =
+      couponData.code !== undefined
+        ? String(couponData.code || "").trim().toUpperCase()
+        : undefined;
+
     // Kiểm tra code đã tồn tại (nếu có truyền code mới)
-    if (couponData.code && couponData.code !== existingCoupon.code) {
-      const codeExists = await this.checkCodeExists(couponData.code, id);
+    if (normalizedCode && normalizedCode !== existingCoupon.code) {
+      const codeExists = await this.checkCodeExists(normalizedCode, id);
       if (codeExists) {
         throw new Error("Mã giảm giá đã tồn tại");
       }
@@ -90,9 +119,9 @@ class CouponModel {
     const updates = [];
     const values = [];
 
-    if (couponData.code !== undefined) {
+    if (normalizedCode !== undefined) {
       updates.push("code = ?");
-      values.push(couponData.code);
+      values.push(normalizedCode);
     }
 
     if (couponData.discountPercent !== undefined) {
@@ -110,18 +139,26 @@ class CouponModel {
       values.push(couponData.validUntil);
     }
 
+    if (couponData.usageLimit !== undefined) {
+      updates.push("usageLimit = ?");
+      values.push(normalizeUsageLimit(couponData.usageLimit));
+    }
+
+    if (couponData.isActive !== undefined) {
+      updates.push("isActive = ?");
+      values.push(couponData.isActive ? 1 : 0);
+    }
+
     // Nếu không có trường nào để cập nhật
     if (updates.length === 0) {
       return existingCoupon;
     }
 
-    // Thêm id vào cuối mảng values
     values.push(id);
 
-    // Thực hiện update
-    const [result] = await pool.query(
+    await pool.query(
       `UPDATE coupons SET ${updates.join(", ")} WHERE id = ?`,
-      values
+      values,
     );
 
     return this.getCouponById(id);

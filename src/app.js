@@ -1,8 +1,8 @@
 import "./config/env.js";
 import express from "express";
 import cors from "cors";
+import { pool } from "./config/db.js";
 import { errorHandler } from "./middlewares/errorHandler.js";
-// import { errorHandler } from "./middlewares/errorHandler.js";
 import authRoutes from "./routes/auth.routes.js";
 import { userRouter, adminUserRouter } from "./routes/user.routes.js";
 import productRoutes from "./routes/product.routes.js";
@@ -28,8 +28,19 @@ import payrollPeriodRoutes from "./routes/payrollPeriod.routes.js";
 import payrollRoutes from "./routes/payroll.routes.js";
 import dashboardRoutes from "./routes/dashboard.routes.js";
 import addressRoutes from "./routes/address.routes.js";
+import { startCleanupJobs, stopCleanupJobs } from "./jobs/cleanupJob.js";
 
 const app = express();
+app.disable("x-powered-by");
+
+// Basic security headers
+app.use((req, res, next) => {
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("X-Frame-Options", "SAMEORIGIN");
+  res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+  res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
+  next();
+});
 
 // Middleware
 const rawFrontendUrls = process.env.FRONTEND_URL || "http://localhost:5173";
@@ -60,9 +71,9 @@ app.use(
     credentials: true,
   }),
 );
-app.use(express.json());
+app.use(express.json({ limit: "1mb" }));
 
-app.use(express.urlencoded({ extended: true }));
+app.use(express.urlencoded({ extended: true, limit: "1mb" }));
 
 // Serve uploaded product images statically under /asset/img/products
 app.use("/asset/img/products", express.static(ABSOLUTE_UPLOAD_PATH));
@@ -104,10 +115,45 @@ app.get("/", (req, res) => {
   res.json({ message: "Coffee Shop API" });
 });
 
+app.get("/health", async (req, res) => {
+  try {
+    await pool.query("SELECT 1");
+    res.json({ status: "ok", db: "up" });
+  } catch (error) {
+    res.status(503).json({ status: "error", db: "down" });
+  }
+});
+
+app.use((req, res) => {
+  res.status(404).json({
+    success: false,
+    error: "Endpoint không tồn tại",
+    message: `Không tìm thấy ${req.method} ${req.originalUrl}`,
+  });
+});
+
 // Error handler (ẩn stack trace và chuẩn hóa JSON error)
 app.use(errorHandler);
 
 const PORT = process.env.PORT || 3000;
-app.listen(PORT, () => {
+const server = app.listen(PORT, () => {
   console.log(`Server đang chạy trên cổng ${PORT}`);
+  startCleanupJobs();
 });
+
+const shutdown = (signal) => {
+  console.log(`[Server] Nhận tín hiệu ${signal}, đang dừng server...`);
+  stopCleanupJobs();
+  server.close(async () => {
+    try {
+      await pool.end();
+    } catch (err) {
+      console.error("[Server] Lỗi đóng pool MySQL:", err);
+    } finally {
+      process.exit(0);
+    }
+  });
+};
+
+process.on("SIGINT", () => shutdown("SIGINT"));
+process.on("SIGTERM", () => shutdown("SIGTERM"));

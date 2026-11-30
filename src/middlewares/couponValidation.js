@@ -1,7 +1,11 @@
 import { body } from "express-validator";
 
+const normalizeCouponCode = (value) =>
+  typeof value === "string" ? value.trim().toUpperCase() : value;
+
 export const createCouponValidation = [
   body("code")
+    .customSanitizer(normalizeCouponCode)
     .notEmpty()
     .withMessage("Mã giảm giá không được để trống")
     .isString()
@@ -30,11 +34,28 @@ export const createCouponValidation = [
     .isISO8601()
     .withMessage("Ngày kết thúc không hợp lệ")
     .toDate(),
+
+  body("usageLimit")
+    .optional({ nullable: true })
+    .custom((value) => {
+      if (value === "" || value === null || value === undefined) return true;
+      const num = Number(value);
+      if (!Number.isInteger(num) || num < 0) {
+        throw new Error("Giới hạn lượt sử dụng phải là số nguyên không âm");
+      }
+      return true;
+    }),
+
+  body("isActive")
+    .optional()
+    .isBoolean()
+    .withMessage("Trạng thái isActive phải là boolean"),
 ];
 
 export const updateCouponValidation = [
   body("code")
     .optional()
+    .customSanitizer(normalizeCouponCode)
     .isString()
     .withMessage("Mã giảm giá phải là chuỗi")
     .matches(/^[A-Z0-9-]+$/)
@@ -55,10 +76,25 @@ export const updateCouponValidation = [
     .isISO8601()
     .withMessage("Ngày kết thúc không hợp lệ")
     .toDate(),
+  body("usageLimit")
+    .optional({ nullable: true })
+    .custom((value) => {
+      if (value === "" || value === null || value === undefined) return true;
+      const num = Number(value);
+      if (!Number.isInteger(num) || num < 0) {
+        throw new Error("Giới hạn lượt sử dụng phải là số nguyên không âm");
+      }
+      return true;
+    }),
+  body("isActive")
+    .optional()
+    .isBoolean()
+    .withMessage("Trạng thái isActive phải là boolean"),
 ];
 
 export const verifyCouponValidation = [
   body("code")
+    .customSanitizer(normalizeCouponCode)
     .notEmpty()
     .withMessage("Mã giảm giá không được để trống")
     .isString()

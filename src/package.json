@@ -3,9 +3,9 @@
   "version": "1.0.0",
   "type": "module",
   "description": "API cho hệ thống bán cà phê online",
-  "main": "src/app.js",
+  "main": "app.js",
   "scripts": {
-    "start": "node src/app.js",
+    "start": "node app.js",
     "dev": "nodemon app.js"
   },
   "dependencies": {
@@ -17,6 +17,7 @@
     "jsonwebtoken": "^9.0.0",
     "multer": "^2.0.2",
     "mysql2": "^3.2.0",
+    "nodemailer": "^10.6.2",
     "uuid": "^9.0.0",
     "vnpay": "^2.4.4"
   },

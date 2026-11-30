@@ -1,4 +1,5 @@
 import { pool } from "../config/db.js";
+import { buildParameterizedUpdate } from "../utils/sqlHelpers.js";
 
 class VariantModel {
   // Lấy tất cả variants của một sản phẩm
@@ -36,10 +37,14 @@ class VariantModel {
 
   // Cập nhật variant
   static async updateVariant(id, data) {
-    const [result] = await pool.query(
-      "UPDATE variants SET name = ?, additionalPrice = ? WHERE id = ?",
-      [data.name, data.additionalPrice, id]
-    );
+    const update = buildParameterizedUpdate("variants", "id", id, data, [
+      "name",
+      "additionalPrice",
+    ]);
+    if (!update) {
+      return false;
+    }
+    const [result] = await pool.query(update.sql, update.values);
     return result.affectedRows > 0;
   }
 

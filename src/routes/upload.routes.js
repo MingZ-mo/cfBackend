@@ -1,5 +1,6 @@
 import express from "express";
 import multer from "multer";
+import crypto from "crypto";
 import path from "path";
 import { fileURLToPath } from "url";
 import fs from "fs";
@@ -41,20 +42,51 @@ if (!fs.existsSync(ABSOLUTE_UPLOAD_PATH)) {
   fs.mkdirSync(ABSOLUTE_UPLOAD_PATH, { recursive: true });
 }
 
-const storage = multer.diskStorage({
-  destination: function (req, file, cb) {
-    cb(null, ABSOLUTE_UPLOAD_PATH);
-  },
-  filename: function (req, file, cb) {
-    const ext = path.extname(file.originalname).toLowerCase();
-    const safeExt = ALLOWED_IMAGE_EXTS.has(ext) ? ext : ".png";
-    const fileName = `${Date.now()}${safeExt}`;
-    cb(null, fileName);
-  },
-});
+export function detectImageExtension(buffer) {
+  if (!Buffer.isBuffer(buffer) || buffer.length < 6) {
+    return null;
+  }
+
+  // JPEG: FF D8 FF
+  if (buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
+    return ".jpg";
+  }
+
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  if (
+    buffer.length >= 8 &&
+    buffer[0] === 0x89 &&
+    buffer[1] === 0x50 &&
+    buffer[2] === 0x4e &&
+    buffer[3] === 0x47 &&
+    buffer[4] === 0x0d &&
+    buffer[5] === 0x0a &&
+    buffer[6] === 0x1a &&
+    buffer[7] === 0x0a
+  ) {
+    return ".png";
+  }
+
+  // GIF87a / GIF89a
+  const gifHeader = buffer.subarray(0, 6).toString("ascii");
+  if (gifHeader === "GIF87a" || gifHeader === "GIF89a") {
+    return ".gif";
+  }
+
+  // WEBP: RIFF....WEBP
+  if (
+    buffer.length >= 12 &&
+    buffer.subarray(0, 4).toString("ascii") === "RIFF" &&
+    buffer.subarray(8, 12).toString("ascii") === "WEBP"
+  ) {
+    return ".webp";
+  }
+
+  return null;
+}
 
 const upload = multer({
-  storage,
+  storage: multer.memoryStorage(),
   limits: { fileSize: MAX_FILE_SIZE_BYTES },
   fileFilter: (req, file, cb) => {
     const ext = path.extname(file.originalname || "").toLowerCase();
@@ -75,7 +107,7 @@ router.post(
   authenticate,
   authorize("ADMIN", "WAREHOUSE"),
   (req, res, next) => {
-    upload.single("image")(req, res, (err) => {
+    upload.single("image")(req, res, async (err) => {
       if (err) {
         return res.status(err.statusCode || 400).json({
           success: false,
@@ -92,12 +124,29 @@ router.post(
           .json({ success: false, message: "No file uploaded" });
       }
 
-      return res.json({
-        message: "Upload thành công",
-        fileName: req.file.filename,
-        path: `/asset/img/products/${req.file.filename}`,
-        absolutePath: path.join(ABSOLUTE_UPLOAD_PATH, req.file.filename),
-      });
+      const detectedExt = detectImageExtension(req.file.buffer);
+      if (!detectedExt) {
+        return res.status(400).json({
+          success: false,
+          message: "Nội dung file không phải định dạng ảnh hợp lệ",
+        });
+      }
+
+      const fileName = `${crypto.randomUUID()}${detectedExt}`;
+      const destinationPath = path.join(ABSOLUTE_UPLOAD_PATH, fileName);
+
+      try {
+        await fs.promises.mkdir(ABSOLUTE_UPLOAD_PATH, { recursive: true });
+        await fs.promises.writeFile(destinationPath, req.file.buffer);
+
+        return res.json({
+          message: "Upload thành công",
+          fileName,
+          path: `/asset/img/products/${fileName}`,
+        });
+      } catch (writeErr) {
+        return next(writeErr);
+      }
     });
   },
 );

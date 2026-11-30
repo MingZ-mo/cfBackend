@@ -47,7 +47,7 @@ export async function getByOrderId(orderId) {
      LEFT JOIN payment_bank_transfer_details bt ON p.payment_id = bt.payment_id
      LEFT JOIN payment_card_details cd ON p.payment_id = cd.payment_id
      WHERE p.order_id = ?
-     ORDER BY p.created_at DESC
+     ORDER BY p.created_at DESC, p.payment_id DESC
      LIMIT 1`,
     [orderId],
   );
