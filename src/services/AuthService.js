@@ -555,7 +555,11 @@ export async function requestPasswordReset(identifier) {
       expiresMinutes: 15,
     });
   } catch (mailError) {
-    console.error("[AuthService] Lỗi gửi email đặt lại mật khẩu:", mailError);
+    console.error(
+      "[AuthService] Lỗi gửi email đặt lại mật khẩu:",
+      mailError?.code || "MAIL_ERROR",
+      mailError?.message || "Unknown mail error",
+    );
   }
 
   return genericResponse;

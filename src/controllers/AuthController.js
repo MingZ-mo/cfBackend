@@ -346,11 +346,14 @@ export async function forgotPassword(req, res, next) {
       message: result.message,
     });
   } catch (error) {
-    res.status(400).json({
-      success: false,
-      error: "Đặt lại mật khẩu thất bại",
-      message: error.message,
-    });
+    if (error?.statusCode && error.statusCode < 500) {
+      return res.status(error.statusCode).json({
+        success: false,
+        error: "Đặt lại mật khẩu thất bại",
+        message: error.message,
+      });
+    }
+    return next(error);
   }
 }
 
@@ -379,10 +382,13 @@ export async function resetPassword(req, res, next) {
       message: result.message,
     });
   } catch (error) {
-    res.status(error.statusCode || 400).json({
-      success: false,
-      error: "Đặt lại mật khẩu thất bại",
-      message: error.message,
-    });
+    if (error?.statusCode && error.statusCode < 500) {
+      return res.status(error.statusCode).json({
+        success: false,
+        error: "Đặt lại mật khẩu thất bại",
+        message: error.message,
+      });
+    }
+    return next(error);
   }
 }
