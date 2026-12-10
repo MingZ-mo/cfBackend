@@ -60,16 +60,23 @@ export function resetLoginFailures(req, identifier) {
 }
 
 /**
- * Rate limiter chung theo IP cho các endpoint nhạy cảm (quên mật khẩu, v.v.).
+ * Rate limiter chung cho các endpoint nhạy cảm (quên mật khẩu, đặt lại mật khẩu, v.v.).
+ * Mặc định phân tách theo IP; hỗ trợ keyGenerator(req, clientIp) để giới hạn theo từng tài khoản/token.
  */
 export function createIpRateLimiter({
   windowMs = 15 * 60 * 1000,
   maxRequests = 10,
   prefix = "rl",
   message = "Quá nhiều yêu cầu, vui lòng thử lại sau ít phút",
+  keyGenerator = null,
 } = {}) {
   return (req, res, next) => {
-    const key = `${prefix}:${getClientIp(req)}`;
+    const clientIp = getClientIp(req);
+    const bucketId =
+      typeof keyGenerator === "function"
+        ? keyGenerator(req, clientIp)
+        : clientIp;
+    const key = `${prefix}:${bucketId}`;
     const now = Date.now();
     const entry = genericBuckets.get(key);
 

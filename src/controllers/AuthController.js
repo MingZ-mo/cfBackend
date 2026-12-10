@@ -326,7 +326,7 @@ export async function revokeSession(req, res, next) {
 
 /**
  * POST /auth/forgot-password
- * Gửi email chứa liên kết đặt lại mật khẩu (token 15 phút)
+ * Gửi email chứa mã OTP đặt lại mật khẩu (hiệu lực 15 phút)
  */
 export async function forgotPassword(req, res, next) {
   try {
@@ -359,7 +359,7 @@ export async function forgotPassword(req, res, next) {
 
 /**
  * POST /auth/reset-password
- * Đặt lại mật khẩu mới bằng token hợp lệ
+ * Đặt lại mật khẩu mới bằng mã OTP 6 chữ số (hoặc token hợp lệ)
  */
 export async function resetPassword(req, res, next) {
   try {
@@ -371,11 +371,18 @@ export async function resetPassword(req, res, next) {
       });
     }
 
-    const { token, newPassword } = req.body;
-    const result = await AuthService.resetPasswordWithToken({
-      token,
-      newPassword,
-    });
+    const { token, otp, newPassword } = req.body;
+    const identifier = req.body.username || req.body.email;
+    const result = otp
+      ? await AuthService.resetPasswordWithOtp({
+          identifier,
+          otp,
+          newPassword,
+        })
+      : await AuthService.resetPasswordWithToken({
+          token,
+          newPassword,
+        });
 
     res.json({
       success: true,

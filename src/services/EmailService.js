@@ -70,25 +70,47 @@ function createTransporter(config = resolveMailConfig()) {
 }
 
 /**
- * Gửi email đặt lại mật khẩu qua SMTP/Nodemailer nếu đã cấu hình;
- * nếu chưa cấu hình SMTP ở môi trường local/dev thì log liên kết ở server console để kiểm thử.
+ * Gửi email đặt lại mật khẩu (ưu tiên mã OTP 6 chữ số để người dùng nhập ngay trên trang hiện tại);
+ * nếu chưa cấu hình SMTP ở môi trường local/dev thì log ở server console để kiểm thử.
  */
-export async function sendPasswordResetEmail({ to, name, resetUrl, expiresMinutes = 15 }) {
+export async function sendPasswordResetEmail({
+  to,
+  name,
+  otp = null,
+  resetUrl = null,
+  expiresMinutes = 15,
+}) {
   if (/[\r\n]/.test(String(to ?? ""))) {
     throw new Error("Địa chỉ email nhận không hợp lệ");
   }
 
   const safeTo = sanitizeHeaderValue(to);
-  const safeResetUrl = getSafeResetUrl(resetUrl);
+  const safeOtp = otp ? String(otp).trim() : "";
+  if (safeOtp && !/^\d{6}$/.test(safeOtp)) {
+    throw new Error("Mã OTP đặt lại mật khẩu không hợp lệ");
+  }
+
+  const safeResetUrl = resetUrl ? getSafeResetUrl(resetUrl) : "";
+  if (!safeOtp && !safeResetUrl) {
+    throw new Error("Thiếu mã OTP hoặc liên kết đặt lại mật khẩu");
+  }
+
   const safeName = escapeHtml(name || "bạn");
+  const safeOtpHtml = escapeHtml(safeOtp);
   const safeUrlHtml = escapeHtml(safeResetUrl);
   const mailConfig = resolveMailConfig();
 
   if (!isSmtpConfigured(mailConfig)) {
     if (process.env.NODE_ENV !== "production") {
-      console.info(
-        `[EmailService][Dev] Liên kết đặt lại mật khẩu cho ${safeTo} (hiệu lực ${expiresMinutes} phút): ${safeResetUrl}`,
-      );
+      if (safeOtp) {
+        console.info(
+          `[EmailService][Dev] Mã OTP đặt lại mật khẩu cho ${safeTo} (hiệu lực ${expiresMinutes} phút): ${safeOtp}`,
+        );
+      } else {
+        console.info(
+          `[EmailService][Dev] Liên kết đặt lại mật khẩu cho ${safeTo} (hiệu lực ${expiresMinutes} phút): ${safeResetUrl}`,
+        );
+      }
     } else {
       console.warn(
         "[EmailService] SMTP chưa được cấu hình nên không thể gửi email đặt lại mật khẩu.",
@@ -98,12 +120,29 @@ export async function sendPasswordResetEmail({ to, name, resetUrl, expiresMinute
   }
 
   const transporter = createTransporter(mailConfig);
-  await transporter.sendMail({
-    from: mailConfig.from,
-    to: safeTo,
-    subject: "[CoffeeBot] Đặt lại mật khẩu tài khoản",
-    text: `Xin chào ${name || "bạn"},\n\nVui lòng truy cập liên kết sau để đặt lại mật khẩu (hiệu lực ${expiresMinutes} phút):\n${safeResetUrl}\n\nNếu bạn không yêu cầu thay đổi mật khẩu, hãy bỏ qua email này.`,
-    html: `
+  const subject = safeOtp
+    ? "[CoffeeBot] Mã xác nhận đặt lại mật khẩu"
+    : "[CoffeeBot] Đặt lại mật khẩu tài khoản";
+
+  const text = safeOtp
+    ? `Xin chào ${name || "bạn"},\n\nMã OTP đặt lại mật khẩu của bạn là: ${safeOtp} (hiệu lực ${expiresMinutes} phút).\nHãy nhập mã này trực tiếp tại trang Quên mật khẩu để đặt lại mật khẩu.\n\nNếu bạn không yêu cầu thay đổi mật khẩu, hãy bỏ qua email này.`
+    : `Xin chào ${name || "bạn"},\n\nVui lòng truy cập liên kết sau để đặt lại mật khẩu (hiệu lực ${expiresMinutes} phút):\n${safeResetUrl}\n\nNếu bạn không yêu cầu thay đổi mật khẩu, hãy bỏ qua email này.`;
+
+  const htmlBody = safeOtp
+    ? `
+      <div style="font-family: Arial, sans-serif; line-height: 1.6; color: #1c1410;">
+        <h2 style="color: #8b4a24;">Mã xác nhận đặt lại mật khẩu</h2>
+        <p>Xin chào <b>${safeName}</b>,</p>
+        <p>Chúng tôi nhận được yêu cầu đặt lại mật khẩu cho tài khoản CoffeeBot của bạn. Vui lòng nhập mã OTP dưới đây tại trang Quên mật khẩu (hiệu lực <b>${expiresMinutes} phút</b>):</p>
+        <div style="margin: 24px 0; text-align: center;">
+          <span style="display:inline-block;background:#f7efe8;border:1px solid #d9b89c;color:#8b4a24;padding:14px 28px;border-radius:12px;font-size:28px;font-weight:bold;letter-spacing:8px;">
+            ${safeOtpHtml}
+          </span>
+        </div>
+        <p style="font-size: 12px; color: #5c4d43;">Không chia sẻ mã này cho bất kỳ ai. Nếu bạn không thực hiện yêu cầu này, vui lòng bỏ qua email.</p>
+      </div>
+    `
+    : `
       <div style="font-family: Arial, sans-serif; line-height: 1.6; color: #1c1410;">
         <h2 style="color: #8b4a24;">Yêu cầu đặt lại mật khẩu</h2>
         <p>Xin chào <b>${safeName}</b>,</p>
@@ -116,7 +155,14 @@ export async function sendPasswordResetEmail({ to, name, resetUrl, expiresMinute
         <p style="font-size: 12px; color: #5c4d43;">Nếu nút trên không hoạt động, hãy sao chép đường dẫn sau vào trình duyệt:<br />${safeUrlHtml}</p>
         <p style="font-size: 12px; color: #5c4d43;">Nếu bạn không thực hiện yêu cầu này, vui lòng bỏ qua email.</p>
       </div>
-    `,
+    `;
+
+  await transporter.sendMail({
+    from: mailConfig.from,
+    to: safeTo,
+    subject,
+    text,
+    html: htmlBody,
   });
 
   return { sent: true, mode: "smtp" };

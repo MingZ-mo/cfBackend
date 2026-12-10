@@ -16,11 +16,53 @@ import {
 } from "../middlewares/authValidation.js";
 
 const router = express.Router();
-const forgotPasswordRateLimiter = createIpRateLimiter({
+const normalizeIdentifierKey = (req) =>
+  String(req.body?.username || req.body?.email || "")
+    .trim()
+    .toLowerCase();
+
+// Giới hạn theo từng tài khoản/email trên cùng IP để đổi sang tài khoản khác không bị chặn chéo
+const forgotPasswordAccountRateLimiter = createIpRateLimiter({
   windowMs: 15 * 60 * 1000,
   maxRequests: 5,
-  prefix: "forgot-pwd",
-  message: "Bạn đã gửi quá nhiều yêu cầu đặt lại mật khẩu, vui lòng thử lại sau.",
+  prefix: "forgot-pwd-acct",
+  keyGenerator: (req, clientIp) =>
+    `${clientIp}:${normalizeIdentifierKey(req) || "anonymous"}`,
+  message:
+    "Bạn đã gửi quá nhiều yêu cầu đặt lại mật khẩu cho tài khoản này, vui lòng thử lại sau.",
+});
+
+// Giới hạn trần theo IP để chống spam hàng loạt qua nhiều email khác nhau
+const forgotPasswordIpRateLimiter = createIpRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  maxRequests: 30,
+  prefix: "forgot-pwd-ip",
+  message:
+    "Bạn đã gửi quá nhiều yêu cầu đặt lại mật khẩu, vui lòng thử lại sau.",
+});
+
+// Tách riêng bucket của /reset-password khỏi /forgot-password
+const resetPasswordTokenRateLimiter = createIpRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  maxRequests: 8,
+  prefix: "reset-pwd-tok",
+  keyGenerator: (req, clientIp) => {
+    const otp = String(req.body?.otp || "").trim();
+    if (otp) {
+      return `${clientIp}:otp:${normalizeIdentifierKey(req) || "missing"}`;
+    }
+    return `${clientIp}:tok:${String(req.body?.token || "").trim().slice(0, 16) || "missing"}`;
+  },
+  message:
+    "Bạn đã thử đặt lại mật khẩu quá nhiều lần, vui lòng kiểm tra lại hoặc yêu cầu mã mới.",
+});
+
+const resetPasswordIpRateLimiter = createIpRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  maxRequests: 15,
+  prefix: "reset-pwd-ip",
+  message:
+    "Bạn đã thử đặt lại mật khẩu quá nhiều lần, vui lòng thử lại sau.",
 });
 
 // ============================================
@@ -60,8 +102,9 @@ router.post("/refresh", refreshTokenValidation, AuthController.refreshToken);
  */
 router.post(
   "/forgot-password",
-  forgotPasswordRateLimiter,
   forgotPasswordValidation,
+  forgotPasswordAccountRateLimiter,
+  forgotPasswordIpRateLimiter,
   AuthController.forgotPassword,
 );
 
@@ -72,8 +115,9 @@ router.post(
  */
 router.post(
   "/reset-password",
-  forgotPasswordRateLimiter,
   resetPasswordValidation,
+  resetPasswordTokenRateLimiter,
+  resetPasswordIpRateLimiter,
   AuthController.resetPassword,
 );
 

@@ -199,24 +199,59 @@ export const changePasswordValidation = [
  * Validation cho forgot password (gửi email đặt lại mật khẩu)
  */
 export const forgotPasswordValidation = [
-  body("username")
-    .trim()
-    .notEmpty()
-    .withMessage("Email hoặc username không được để trống")
-    .isLength({ min: 3, max: 150 })
-    .withMessage("Email hoặc username phải từ 3-150 ký tự"),
+  body("username").optional({ values: "undefined" }).trim(),
+  body("email").optional({ values: "undefined" }).trim(),
+  body().custom((_, { req }) => {
+    const identifier = String(
+      req.body?.username || req.body?.email || "",
+    ).trim();
+    if (!identifier) {
+      throw new Error("Email hoặc username không được để trống");
+    }
+    if (identifier.length < 3 || identifier.length > 150) {
+      throw new Error("Email hoặc username phải từ 3-150 ký tự");
+    }
+    return true;
+  }),
 ];
 
 /**
- * Validation cho reset password bằng token qua email
+ * Validation cho reset password bằng mã OTP 6 chữ số (hoặc token qua email)
  */
 export const resetPasswordValidation = [
-  body("token")
-    .trim()
-    .notEmpty()
-    .withMessage("Token đặt lại mật khẩu không được để trống")
-    .matches(/^[a-fA-F0-9]{32,128}$/)
-    .withMessage("Token đặt lại mật khẩu không hợp lệ"),
+  body("username").optional({ values: "undefined" }).trim(),
+  body("email").optional({ values: "undefined" }).trim(),
+  body("otp").optional({ values: "undefined" }).trim(),
+  body("token").optional({ values: "undefined" }).trim(),
+  body().custom((_, { req }) => {
+    const rawOtp = String(req.body?.otp || "").trim();
+    const rawToken = String(req.body?.token || "").trim();
+
+    if (rawOtp) {
+      const identifier = String(
+        req.body?.username || req.body?.email || "",
+      ).trim();
+      if (!identifier) {
+        throw new Error("Email hoặc username không được để trống");
+      }
+      if (identifier.length < 3 || identifier.length > 150) {
+        throw new Error("Email hoặc username phải từ 3-150 ký tự");
+      }
+      if (!/^\d{6}$/.test(rawOtp)) {
+        throw new Error("Mã OTP phải gồm đúng 6 chữ số");
+      }
+      return true;
+    }
+
+    if (rawToken) {
+      if (!/^[a-fA-F0-9]{32,128}$/.test(rawToken)) {
+        throw new Error("Token đặt lại mật khẩu không hợp lệ");
+      }
+      return true;
+    }
+
+    throw new Error("Mã OTP đặt lại mật khẩu không được để trống");
+  }),
 
   body("newPassword")
     .trim()

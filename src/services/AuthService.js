@@ -498,29 +498,10 @@ export async function register(userData) {
   return newUser;
 }
 
-function getPrimaryFrontendUrl() {
-  const raw = String(process.env.FRONTEND_URL || "http://localhost:5173");
-  const first = raw
-    .split(",")
-    .map((origin) => origin.trim().replace(/\/+$/, ""))
-    .filter(Boolean)[0];
-  return first || "http://localhost:5173";
-}
-
-/**
- * Yêu cầu đặt lại mật khẩu: tạo token 1 lần (15 phút) và gửi email nếu có cấu hình SMTP.
- * Luôn trả về thông báo chung để tránh lộ thông tin tài khoản.
- * @param {string} identifier - Email hoặc username
- */
-export async function requestPasswordReset(identifier) {
-  const genericResponse = {
-    message:
-      "Nếu tài khoản tồn tại, liên kết đặt lại mật khẩu đã được gửi qua email (hiệu lực 15 phút).",
-  };
-
+async function findActiveUserByIdentifier(identifier) {
   const trimmed = String(identifier || "").trim();
   if (!trimmed) {
-    return genericResponse;
+    return null;
   }
 
   let user = null;
@@ -535,23 +516,40 @@ export async function requestPasswordReset(identifier) {
   }
 
   if (!user || Number(user.isActive) !== 1 || !user.email) {
+    return null;
+  }
+
+  return user;
+}
+
+/**
+ * Yêu cầu đặt lại mật khẩu: tạo mã OTP 6 chữ số dùng 1 lần (15 phút) và gửi email nếu có cấu hình SMTP.
+ * Luôn trả về thông báo chung để tránh lộ thông tin tài khoản.
+ * @param {string} identifier - Email hoặc username
+ */
+export async function requestPasswordReset(identifier) {
+  const genericResponse = {
+    message:
+      "Nếu tài khoản tồn tại, mã OTP đặt lại mật khẩu đã được gửi qua email (hiệu lực 15 phút).",
+  };
+
+  const user = await findActiveUserByIdentifier(identifier);
+  if (!user) {
     return genericResponse;
   }
 
-  const rawToken = crypto.randomBytes(32).toString("hex");
-  await PasswordResetModel.createPasswordResetToken({
+  const otp = String(crypto.randomInt(0, 1000000)).padStart(6, "0");
+  await PasswordResetModel.createPasswordResetOtp({
     userId: user.id,
-    rawToken,
+    otp,
     expiresInMinutes: 15,
   });
-
-  const resetUrl = `${getPrimaryFrontendUrl()}/reset-password?token=${encodeURIComponent(rawToken)}`;
 
   try {
     await EmailService.sendPasswordResetEmail({
       to: user.email,
       name: user.name,
-      resetUrl,
+      otp,
       expiresMinutes: 15,
     });
   } catch (mailError) {
@@ -563,6 +561,31 @@ export async function requestPasswordReset(identifier) {
   }
 
   return genericResponse;
+}
+
+/**
+ * Đặt lại mật khẩu bằng mã OTP 6 chữ số dùng 1 lần và thu hồi các phiên đăng nhập cũ.
+ */
+export async function resetPasswordWithOtp({ identifier, otp, newPassword }) {
+  const user = await findActiveUserByIdentifier(identifier);
+  if (!user) {
+    const error = new Error(
+      "Mã OTP không hợp lệ hoặc đã hết hạn. Vui lòng kiểm tra lại hoặc yêu cầu mã mới.",
+    );
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const hashedPassword = await bcrypt.hash(newPassword, 10);
+  await PasswordResetModel.consumeOtpAndChangePassword({
+    userId: user.id,
+    otp,
+    hashedPassword,
+  });
+
+  return {
+    message: "Đặt lại mật khẩu thành công. Vui lòng đăng nhập lại với mật khẩu mới.",
+  };
 }
 
 /**
