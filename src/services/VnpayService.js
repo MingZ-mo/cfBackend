@@ -102,12 +102,88 @@ class VnpayService {
     return Number.isSafeInteger(orderId) && orderId > 0 ? orderId : null;
   }
 
+  static async cancelPendingVnpayOrder({
+    orderId,
+    paymentId,
+    responseCode,
+    transactionNo = null,
+  }) {
+    const conn = await pool.getConnection();
+    try {
+      await conn.beginTransaction();
+
+      const [paymentRows] = await conn.query(
+        `SELECT p.payment_id, p.status, pm.code AS payment_method_code
+         FROM payments p
+         JOIN payment_methods pm ON p.payment_method_id = pm.payment_method_id
+         WHERE p.payment_id = ?
+         FOR UPDATE`,
+        [paymentId],
+      );
+
+      const [orderRows] = await conn.query(
+        `SELECT id, userId, status
+         FROM orders
+         WHERE id = ?
+         FOR UPDATE`,
+        [orderId],
+      );
+
+      const lockedPayment = paymentRows[0];
+      const lockedOrder = orderRows[0];
+
+      if (
+        !lockedPayment ||
+        !lockedOrder ||
+        lockedPayment.payment_method_code !== "VNPAY" ||
+        lockedPayment.status !== "PENDING" ||
+        lockedOrder.status !== "PENDING"
+      ) {
+        await conn.rollback();
+        return {
+          cancelled: false,
+          paymentStatus: lockedPayment?.status || null,
+          orderStatus: lockedOrder?.status || null,
+        };
+      }
+
+      await PaymentModel.updateStatusConn(conn, paymentId, "FAILED");
+      await OrderModel.cancelOrderInTransaction(
+        conn,
+        orderId,
+        lockedOrder.userId,
+        { restock: false },
+      );
+
+      await conn.query(
+        `UPDATE payment_ewallet_details
+         SET transaction_id = COALESCE(NULLIF(NULLIF(?, ''), '0'), transaction_id),
+             response_code = ?,
+             paid_at = NOW()
+         WHERE payment_id = ?`,
+        [String(transactionNo || "").trim(), responseCode || null, paymentId],
+      );
+
+      await conn.commit();
+      return {
+        cancelled: true,
+        paymentStatus: "FAILED",
+        orderStatus: "CANCELLED",
+      };
+    } catch (err) {
+      await conn.rollback();
+      throw err;
+    } finally {
+      conn.release();
+    }
+  }
+
   /**
    * Xác thực và xử lý callback từ VNPay (return URL)
    */
   static async verifyReturn(vnpayReturnData) {
-    const isValid = vnpay.verifyReturnUrl(vnpayReturnData);
-    if (!isValid) {
+    const verifyResult = vnpay.verifyReturnUrl(vnpayReturnData);
+    if (!verifyResult?.isVerified) {
       const error = new Error("Chữ ký không hợp lệ");
       error.statusCode = 400;
       throw error;
@@ -133,11 +209,36 @@ class VnpayService {
     }
 
     const order = await PaymentModel.getOrderById(orderId);
+    if (!order) {
+      const error = new Error("Không tìm thấy đơn hàng");
+      error.statusCode = 404;
+      throw error;
+    }
 
-    // returnUrl chỉ để verify và hiển thị trạng thái cho user,
-    // không finalize nghiệp vụ (không trừ kho, không xóa cart, không chốt order/payment).
-    const paymentStatus = payment.status;
-    const orderStatus = order?.status;
+    let paymentStatus = payment.status;
+    let orderStatus = order.status;
+
+    // Khi giao dịch VNPay thất bại / khách hàng hủy thanh toán (responseCode !== "00"),
+    // chuyển ngay đơn chưa chốt từ PENDING -> CANCELLED (giữ nguyên giỏ hàng).
+    if (
+      responseCode !== "00" &&
+      amount === Math.round(Number(order.totalAmount)) &&
+      payment.payment_method_code === "VNPAY"
+    ) {
+      const cancelResult = await VnpayService.cancelPendingVnpayOrder({
+        orderId,
+        paymentId: payment.payment_id,
+        responseCode,
+        transactionNo,
+      });
+      if (cancelResult.paymentStatus) {
+        paymentStatus = cancelResult.paymentStatus;
+      }
+      if (cancelResult.orderStatus) {
+        orderStatus = cancelResult.orderStatus;
+      }
+    }
+
     const message =
       responseCode === "00"
         ? "Giao dịch đã được ghi nhận, chờ IPN xác nhận"
@@ -284,44 +385,17 @@ class VnpayService {
         return { RspCode: "00", Message: "Success" };
       } else {
         if (payment.status === "PENDING") {
-          const conn = await pool.getConnection();
-          try {
-            await conn.beginTransaction();
-            console.info("[VNPay][IPN] Payment failed, cancelling order", {
-              orderId,
-              paymentId: payment.payment_id,
-              responseCode,
-            });
-            await PaymentModel.updateStatusConn(
-              conn,
-              payment.payment_id,
-              "FAILED",
-            );
-            await OrderModel.cancelOrderInTransaction(
-              conn,
-              orderId,
-              order.userId,
-              {
-                restock: false,
-              },
-            );
-            await conn.query(
-              `UPDATE payment_ewallet_details
-               SET transaction_id = ?, response_code = ?, paid_at = NOW()
-               WHERE payment_id = ?`,
-              [
-                vnpayIpnData.vnp_TransactionNo || null,
-                responseCode,
-                payment.payment_id,
-              ],
-            );
-            await conn.commit();
-          } catch (err) {
-            await conn.rollback();
-            throw err;
-          } finally {
-            conn.release();
-          }
+          console.info("[VNPay][IPN] Payment failed, cancelling order", {
+            orderId,
+            paymentId: payment.payment_id,
+            responseCode,
+          });
+          await VnpayService.cancelPendingVnpayOrder({
+            orderId,
+            paymentId: payment.payment_id,
+            responseCode,
+            transactionNo: vnpayIpnData.vnp_TransactionNo || null,
+          });
         }
 
         return { RspCode: "00", Message: "Success" };
