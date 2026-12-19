@@ -37,17 +37,7 @@ CREATE TABLE `addresses` (
   `address_type` enum('home','office') DEFAULT 'home',
   `created_at` timestamp NOT NULL DEFAULT current_timestamp(),
   `update_at` timestamp NULL DEFAULT current_timestamp()
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
--- Migration: Add address_id column to orders table
--- This allows linking orders to saved addresses from the addresses table
-
-ALTER TABLE `orders` 
-ADD COLUMN `address_id` INT(11) DEFAULT NULL AFTER `shipAddress`,
-ADD CONSTRAINT `fk_orders_addresses` 
-  FOREIGN KEY (`address_id`) 
-  REFERENCES `addresses` (`id`) 
-  ON DELETE SET NULL 
-  ON UPDATE CASCADE;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- --------------------------------------------------------
 
@@ -138,15 +128,15 @@ CREATE TABLE `categories` (
 --
 
 INSERT INTO `categories` (`id`, `name`, `description`, `parentId`, `isActive`) VALUES
-(1, 'Robusta', 'Chuyên robusta ', NULL, 1),
-(3, 'Robusta Lam Dong', 'Mui huong em nong say', 1, 1),
-(4, 'Robusta Dak Lak', 'Dac san ca phe cao nguyen', 1, 1),
-(5, 'Robusta Ban Me', 'Thu phu ca phe viet nam', 1, 1),
-(7, 'Arabica', 'Chua nhe cho buoi sang', NULL, 1),
-(8, 'Arabica Lam Dong', 'Uong it thoi die som day', 7, 1),
-(9, 'Arabica Gia Lai', 'Dang nhe cho buoi sang', 7, 1),
-(10, 'Culi', 'Ca phe hau vi hoi dang', NULL, 1),
-(11, 'Ca phe rang xay (updated)', 'Cac loai ca phe rang xay thu cong', NULL, 1);
+(1, 'Robusta', 'Cà phê Robusta đậm vị, hàm lượng caffeine cao', NULL, 1),
+(3, 'Robusta Lâm Đồng', 'Hương thơm êm dịu, hậu vị ngọt thanh vùng cao nguyên', 1, 1),
+(4, 'Robusta Đắk Lắk', 'Đặc sản cà phê cao nguyên Buôn Ma Thuột đậm đà', 1, 1),
+(5, 'Robusta Ban Mê', 'Thủ phủ cà phê Việt Nam, vị đắng cân bằng', 1, 1),
+(7, 'Arabica', 'Vị chua thanh nhẹ, hương hoa quả cho buổi sáng', NULL, 1),
+(8, 'Arabica Lâm Đồng', 'Cà phê Cầu Đất hương thơm tinh tế, vị chua dịu', 7, 1),
+(9, 'Arabica Gia Lai', 'Cà phê Arabica vùng đất đỏ bazan hương nồng nàn', 7, 1),
+(10, 'Culi', 'Hạt cà phê Culi tuyển chọn, hậu vị đậm sâu kéo dài', NULL, 1),
+(11, 'Cà phê rang xay', 'Các dòng cà phê bột rang xay thủ công theo gu thưởng thức', NULL, 1);
 
 -- --------------------------------------------------------
 
@@ -160,17 +150,19 @@ CREATE TABLE `coupons` (
   `discountPercent` double NOT NULL,
   `validFrom` datetime(3) NOT NULL,
   `validUntil` datetime(3) NOT NULL,
-  `isActive` tinyint(4) NOT NULL DEFAULT 1
+  `isActive` tinyint(4) NOT NULL DEFAULT 1,
+  `usageLimit` int(11) DEFAULT NULL,
+  `usedCount` int(11) NOT NULL DEFAULT 0
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 --
 -- Đang đổ dữ liệu cho bảng `coupons`
 --
 
-INSERT INTO `coupons` (`id`, `code`, `discountPercent`, `validFrom`, `validUntil`, `isActive`) VALUES
-(1, 'SUMMER25', 25, '2026-03-01 07:00:00.000', '2026-07-01 06:59:59.000', 1),
-(2, 'VACATION26', 10, '2026-03-01 07:00:00.000', '2026-07-01 06:59:59.000', 1),
-(3, 'KID', 30, '2026-03-01 07:00:00.000', '2026-07-01 06:59:59.000', 1);
+INSERT INTO `coupons` (`id`, `code`, `discountPercent`, `validFrom`, `validUntil`, `isActive`, `usageLimit`, `usedCount`) VALUES
+(1, 'SUMMER25', 25, '2026-01-01 00:00:00.000', '2027-12-31 23:59:59.000', 1, 100, 1),
+(2, 'VACATION26', 10, '2026-01-01 00:00:00.000', '2027-12-31 23:59:59.000', 1, 100, 0),
+(3, 'KID', 30, '2026-01-01 00:00:00.000', '2027-12-31 23:59:59.000', 1, NULL, 0);
 
 -- --------------------------------------------------------
 
@@ -228,7 +220,7 @@ CREATE TABLE `employees` (
   `bank_name` varchar(150) DEFAULT NULL,
   `created_at` datetime NOT NULL DEFAULT current_timestamp(),
   `updated_at` datetime NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp()
-) ;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 --
 -- Đang đổ dữ liệu cho bảng `employees`
@@ -264,7 +256,7 @@ CREATE TABLE `employee_position_history` (
   `changed_reason` varchar(255) DEFAULT NULL,
   `changed_by_user_id` int(11) DEFAULT NULL,
   `created_at` datetime NOT NULL DEFAULT current_timestamp()
-) ;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 --
 -- Đang đổ dữ liệu cho bảng `employee_position_history`
@@ -288,10 +280,10 @@ INSERT INTO `employee_position_history` (`id`, `employee_id`, `position_id`, `de
 CREATE TABLE `imports` (
   `id` int(11) NOT NULL,
   `supplier_id` int(11) NOT NULL,
-  `total_amount` decimal(10,2) DEFAULT 0.00,
+  `total_amount` decimal(18,2) DEFAULT 0.00,
   `import_date` timestamp NOT NULL DEFAULT current_timestamp(),
   `payment_status` varchar(255) DEFAULT NULL
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- --------------------------------------------------------
 
@@ -304,9 +296,9 @@ CREATE TABLE `import_details` (
   `import_id` int(11) NOT NULL,
   `product_id_imports` int(11) NOT NULL,
   `quantity` int(11) NOT NULL,
-  `unit_price` decimal(10,2) NOT NULL,
-  `subtotal` decimal(10,2) GENERATED ALWAYS AS (`quantity` * `unit_price`) STORED
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+  `unit_price` decimal(18,2) NOT NULL,
+  `subtotal` decimal(18,2) GENERATED ALWAYS AS (`quantity` * `unit_price`) STORED
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- --------------------------------------------------------
 
@@ -371,7 +363,7 @@ CREATE TABLE `leave_requests` (
   `rejected_reason` varchar(255) DEFAULT NULL,
   `created_at` datetime NOT NULL DEFAULT current_timestamp(),
   `updated_at` datetime NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp()
-) ;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 --
 -- Đang đổ dữ liệu cho bảng `leave_requests`
@@ -421,7 +413,10 @@ CREATE TABLE `orders` (
   `id` int(11) NOT NULL,
   `orderDate` datetime(3) NOT NULL DEFAULT current_timestamp(3),
   `shipAddress` varchar(250) DEFAULT NULL,
-  `status` enum('PENDING','COMPLETED','CANCELLED','SHIPPING') NOT NULL DEFAULT 'PENDING',
+  `receiverName` varchar(191) DEFAULT NULL,
+  `receiverPhone` varchar(30) DEFAULT NULL,
+  `address_id` int(11) DEFAULT NULL,
+  `status` enum('PENDING','PAID','SHIPPING','COMPLETED','CANCELLED') NOT NULL DEFAULT 'PENDING',
   `totalAmount` decimal(65,2) NOT NULL,
   `userId` int(11) NOT NULL,
   `couponId` int(11) DEFAULT NULL
@@ -447,7 +442,10 @@ CREATE TABLE `order_items` (
   `orderId` int(11) NOT NULL,
   `productId` int(11) NOT NULL,
   `unitPrice` decimal(65,2) NOT NULL,
-  `variantId` int(11) DEFAULT NULL
+  `variantId` int(11) DEFAULT NULL,
+  `productName` varchar(191) DEFAULT NULL,
+  `variantName` varchar(191) DEFAULT NULL,
+  `imageUrl` varchar(500) DEFAULT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 --
@@ -461,6 +459,25 @@ INSERT INTO `order_items` (`id`, `quantity`, `orderId`, `productId`, `unitPrice`
 -- --------------------------------------------------------
 
 --
+-- Cấu trúc bảng cho bảng `password_reset_tokens`
+--
+
+CREATE TABLE `password_reset_tokens` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `user_id` int(11) NOT NULL,
+  `token_hash` varchar(64) NOT NULL,
+  `expires_at` datetime NOT NULL,
+  `used_at` datetime DEFAULT NULL,
+  `created_at` datetime NOT NULL DEFAULT current_timestamp(),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_password_reset_token_hash` (`token_hash`),
+  KEY `idx_prt_user_id` (`user_id`),
+  KEY `idx_prt_expires_at` (`expires_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- --------------------------------------------------------
+
+--
 -- Cấu trúc bảng cho bảng `payments`
 --
 
@@ -468,12 +485,12 @@ CREATE TABLE `payments` (
   `payment_id` bigint(20) NOT NULL,
   `order_id` int(11) NOT NULL,
   `payment_method_id` int(11) NOT NULL,
-  `amount` decimal(12,2) NOT NULL,
+  `amount` decimal(18,2) NOT NULL,
   `currency` varchar(10) DEFAULT 'VND',
   `status` enum('PENDING','SUCCESS','FAILED','REFUNDED') DEFAULT 'PENDING',
   `created_at` timestamp NOT NULL DEFAULT current_timestamp(),
   `updated_at` timestamp NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp()
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 --
 -- Đang đổ dữ liệu cho bảng `payments`
@@ -494,7 +511,7 @@ CREATE TABLE `payment_bank_transfer_details` (
   `bank_name` varchar(100) DEFAULT NULL,
   `account_number` varchar(50) DEFAULT NULL,
   `transfer_reference` varchar(100) DEFAULT NULL
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- --------------------------------------------------------
 
@@ -508,7 +525,7 @@ CREATE TABLE `payment_card_details` (
   `last_4_digits` char(4) DEFAULT NULL,
   `card_holder_name` varchar(100) DEFAULT NULL,
   `bank_name` varchar(100) DEFAULT NULL
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- --------------------------------------------------------
 
@@ -522,7 +539,7 @@ CREATE TABLE `payment_ewallet_details` (
   `transaction_id` varchar(100) DEFAULT NULL,
   `response_code` varchar(50) DEFAULT NULL,
   `paid_at` timestamp NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp()
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 --
 -- Đang đổ dữ liệu cho bảng `payment_ewallet_details`
@@ -543,7 +560,7 @@ CREATE TABLE `payment_methods` (
   `name` varchar(100) NOT NULL,
   `is_active` tinyint(1) DEFAULT 1,
   `created_at` timestamp NOT NULL DEFAULT current_timestamp()
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 --
 -- Đang đổ dữ liệu cho bảng `payment_methods`
@@ -646,7 +663,7 @@ CREATE TABLE `payroll_periods` (
   `status` enum('OPEN','LOCKED','PAID') NOT NULL DEFAULT 'OPEN',
   `created_at` datetime NOT NULL DEFAULT current_timestamp(),
   `updated_at` datetime NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp()
-) ;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 --
 -- Đang đổ dữ liệu cho bảng `payroll_periods`
@@ -698,9 +715,9 @@ INSERT INTO `positions` (`id`, `code`, `name`, `description`, `level_no`, `is_ac
 CREATE TABLE `products` (
   `id` int(11) NOT NULL,
   `name` varchar(191) NOT NULL,
-  `description` varchar(191) NOT NULL,
+  `description` text NOT NULL,
   `price` decimal(65,2) NOT NULL,
-  `imageUrl` varchar(191) DEFAULT NULL,
+  `imageUrl` varchar(500) DEFAULT NULL,
   `categoryId` int(11) NOT NULL,
   `supplierId` int(11) NOT NULL,
   `isActive` int(11) NOT NULL DEFAULT 1,
@@ -746,12 +763,12 @@ INSERT INTO `products` (`id`, `name`, `description`, `price`, `imageUrl`, `categ
 CREATE TABLE `receipts` (
   `id` int(11) NOT NULL,
   `payment_id` bigint(20) DEFAULT NULL,
-  `amount` decimal(10,2) NOT NULL,
+  `amount` decimal(18,2) NOT NULL,
   `order_id` int(11) NOT NULL,
   `payment_method` enum('cash','bank_transfer','credit_card','momo','vnpay','paypal') NOT NULL,
   `description` text DEFAULT NULL,
   `created_at` timestamp NOT NULL DEFAULT current_timestamp()
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 --
 -- Đang đổ dữ liệu cho bảng `receipts`
@@ -892,16 +909,16 @@ CREATE TABLE `suppliers` (
 --
 
 INSERT INTO `suppliers` (`id`, `name`, `address`, `code`, `contactInfo`, `isActive`) VALUES
-(1, 'NCC10', 'HCM-BenThanh', 'HCM1909', '01234561954', 1),
-(2, 'NCC2', 'DAK LAK', 'NCCDL01', '0123456789', 1),
-(3, 'NCC3', 'DAK LAK', 'NCCDL02', '012345678', 1),
-(4, 'NCC4', 'DAK LAK', 'NCCDL03', '012345678', 1),
-(5, 'NCC5', 'DAK LAK', 'NCCDL06', '012345678', 1),
-(6, 'NCC6', 'DAK LAK', 'NCCDL05', '012345678', 1),
-(7, 'NCC7', 'Lam Dong', 'NCCDL07', '012345678', 1),
-(8, 'Minh\'s farm', 'DAK LAK', 'DL001', '0878254731', 1),
-(9, 'Lam gau', 'hâhahaha', '112345', '01234561954', 0),
-(10, 'Múc Đinh', 'DAK LAK', 'ABC123', '0878254732', 0);
+(1, 'Xưởng Rang Xay Bến Thành Roastery', 'Quận 1, TP. Hồ Chí Minh', 'HCM1909', '0901234001', 1),
+(2, 'Hợp Tác Xã Cà Phê Buôn Ma Thuột', 'TP. Buôn Ma Thuột, Đắk Lắk', 'NCCDL01', '0901234002', 1),
+(3, 'Nông Trại Cà Phê Ea Kar', 'Huyện Ea Kar, Đắk Lắk', 'NCCDL02', '0901234003', 1),
+(4, 'Nhà Máy Cà Phê Cao Nguyên Cư M\'gar', 'Huyện Cư M\'gar, Đắk Lắk', 'NCCDL03', '0901234004', 1),
+(5, 'HTX Cà Phê Krông Pắc Premium', 'Huyện Krông Pắc, Đắk Lắk', 'NCCDL06', '0901234005', 1),
+(6, 'Xưởng Chế Biến Cà Phê Đắk Mil', 'Huyện Đắk Mil, Đắk Nông', 'NCCDL05', '0901234006', 1),
+(7, 'Nông Trại Cà Phê Cầu Đất Lâm Đồng', 'Xã Xuân Trường, TP. Đà Lạt, Lâm Đồng', 'NCCDL07', '0901234007', 1),
+(8, 'Nông Trại Minh Châu Tây Nguyên', 'TP. Buôn Ma Thuột, Đắk Lắk', 'DL001', '0878254731', 1),
+(9, 'Cơ Sở Cà Phê Gia Lai Truyền Thống', 'TP. Pleiku, Gia Lai', '112345', '0901234009', 0),
+(10, 'Nông Trại Sơn La Arabica', 'TP. Sơn La, Sơn La', 'ABC123', '0878254732', 0);
 
 -- --------------------------------------------------------
 
@@ -959,25 +976,55 @@ CREATE TABLE `variants` (
 -- Đang đổ dữ liệu cho bảng `variants`
 --
 
+-- Lưu ý: tồn kho thực tế quản lý theo bảng `inventories.quantity` (productId 1..23 đều có sẵn 46–50 sản phẩm)
 INSERT INTO `variants` (`id`, `name`, `productId`, `additionalPrice`) VALUES
-(1, 'size xl', 1, 170000.00);
+(1, '500g - Xay pha phin', 1, 140000.00),
+(2, '250g - Nguyên hạt', 1, 0.00),
+(3, '250g - Xay pha phin', 1, 0.00),
+(4, '500g - Xay Espresso', 1, 150000.00),
+(5, '1kg - Nguyên hạt', 1, 420000.00),
+(6, '250g - Nguyên hạt', 2, 0.00),
+(7, '250g - Xay pha phin', 2, 0.00),
+(8, '500g - Xay pha phin', 2, 450000.00),
+(9, '500g - Xay Espresso', 2, 470000.00),
+(10, '250g - Xay pha phin', 4, 0.00),
+(11, '500g - Xay pha phin', 4, 350000.00),
+(12, '1kg - Nguyên hạt', 4, 1100000.00),
+(13, '250g - Xay Pour-over', 5, 0.00),
+(14, '250g - Xay Espresso', 5, 10000.00),
+(15, '500g - Xay Pour-over', 5, 180000.00),
+(16, '250g - Xay Cold Brew (thô)', 6, 0.00),
+(17, '500g - Xay Cold Brew (thô)', 6, 550000.00),
+(18, '1kg - Nguyên hạt', 6, 1650000.00),
+(19, '250g - Xay pha phin', 7, 0.00),
+(20, '500g - Xay pha phin', 7, 460000.00),
+(21, '1kg - Xay pha phin', 7, 1350000.00),
+(22, '250g - Nguyên hạt', 8, 0.00),
+(23, '500g - Xay pha phin', 8, 360000.00),
+(24, '500g - Xay Espresso', 8, 380000.00),
+(25, '250g - Xay Pour-over', 9, 0.00),
+(26, '500g - Xay Pour-over', 9, 350000.00),
+(27, '1kg - Nguyên hạt', 9, 1080000.00),
+(28, '250g - Xay pha phin', 10, 0.00),
+(29, '500g - Xay Espresso', 10, 270000.00),
+(30, '250g - Xay Espresso', 11, 0.00),
+(31, '500g - Xay pha phin', 11, 180000.00),
+(32, '250g - Nguyên hạt', 12, 0.00),
+(33, '500g - Xay pha phin', 12, 900000.00),
+(34, '250g - Xay pha phin', 13, 0.00),
+(35, '500g - Xay Espresso', 13, 370000.00),
+(36, '250g - Xay Espresso', 14, 0.00),
+(37, '500g - Xay pha phin', 14, 720000.00),
+(38, '250g - Xay Pour-over', 15, 0.00),
+(39, '500g - Nguyên hạt', 15, 850000.00),
+(40, '250g - Xay pha phin', 16, 0.00),
+(41, '500g - Xay pha phin', 16, 620000.00),
+(42, '250g - Nguyên hạt', 17, 0.00),
+(43, '500g - Xay Pour-over', 17, 540000.00),
+(44, '250g - Xay Pour-over', 18, 0.00),
+(45, '500g - Xay Espresso', 18, 460000.00);
 
 -- --------------------------------------------------------
-
---
--- Cấu trúc bảng cho bảng `_prisma_migrations`
---
-
-CREATE TABLE `_prisma_migrations` (
-  `id` varchar(36) NOT NULL,
-  `checksum` varchar(64) NOT NULL,
-  `finished_at` datetime(3) DEFAULT NULL,
-  `migration_name` varchar(255) NOT NULL,
-  `logs` text DEFAULT NULL,
-  `rolled_back_at` datetime(3) DEFAULT NULL,
-  `started_at` datetime(3) NOT NULL DEFAULT current_timestamp(3),
-  `applied_steps_count` int(10) UNSIGNED NOT NULL DEFAULT 0
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 --
 -- Chỉ mục cho các bảng đã đổ
@@ -1110,7 +1157,8 @@ ALTER TABLE `leave_types`
 ALTER TABLE `orders`
   ADD PRIMARY KEY (`id`),
   ADD KEY `orders_userId_fkey` (`userId`),
-  ADD KEY `orders_couponId_fkey` (`couponId`);
+  ADD KEY `orders_couponId_fkey` (`couponId`),
+  ADD KEY `idx_orders_address_id` (`address_id`);
 
 --
 -- Chỉ mục cho bảng `order_items`
@@ -1197,7 +1245,9 @@ ALTER TABLE `positions`
 ALTER TABLE `products`
   ADD PRIMARY KEY (`id`),
   ADD KEY `products_categoryId_fkey` (`categoryId`),
-  ADD KEY `products_supplierId_fkey` (`supplierId`);
+  ADD KEY `products_supplierId_fkey` (`supplierId`),
+  ADD KEY `idx_products_name` (`name`),
+  ADD KEY `idx_products_isActive` (`isActive`);
 
 --
 -- Chỉ mục cho bảng `receipts`
@@ -1258,12 +1308,6 @@ ALTER TABLE `users`
 ALTER TABLE `variants`
   ADD PRIMARY KEY (`id`),
   ADD KEY `variants_productId_fkey` (`productId`);
-
---
--- Chỉ mục cho bảng `_prisma_migrations`
---
-ALTER TABLE `_prisma_migrations`
-  ADD PRIMARY KEY (`id`);
 
 --
 -- AUTO_INCREMENT cho các bảng đã đổ
@@ -1447,7 +1491,7 @@ ALTER TABLE `users`
 -- AUTO_INCREMENT cho bảng `variants`
 --
 ALTER TABLE `variants`
-  MODIFY `id` int(11) NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=2;
+  MODIFY `id` int(11) NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=46;
 
 --
 -- Các ràng buộc cho các bảng đã đổ
@@ -1539,6 +1583,7 @@ ALTER TABLE `leave_requests`
 -- Các ràng buộc cho bảng `orders`
 --
 ALTER TABLE `orders`
+  ADD CONSTRAINT `fk_orders_addresses` FOREIGN KEY (`address_id`) REFERENCES `addresses` (`id`) ON DELETE SET NULL ON UPDATE CASCADE,
   ADD CONSTRAINT `orders_couponId_fkey` FOREIGN KEY (`couponId`) REFERENCES `coupons` (`id`) ON DELETE SET NULL ON UPDATE CASCADE,
   ADD CONSTRAINT `orders_userId_fkey` FOREIGN KEY (`userId`) REFERENCES `users` (`id`) ON UPDATE CASCADE;
 
@@ -1549,6 +1594,12 @@ ALTER TABLE `order_items`
   ADD CONSTRAINT `order_items_orderId_fkey` FOREIGN KEY (`orderId`) REFERENCES `orders` (`id`) ON UPDATE CASCADE,
   ADD CONSTRAINT `order_items_productId_fkey` FOREIGN KEY (`productId`) REFERENCES `products` (`id`) ON UPDATE CASCADE,
   ADD CONSTRAINT `order_items_variantId_fkey` FOREIGN KEY (`variantId`) REFERENCES `variants` (`id`) ON DELETE SET NULL ON UPDATE CASCADE;
+
+--
+-- Các ràng buộc cho bảng `password_reset_tokens`
+--
+ALTER TABLE `password_reset_tokens`
+  ADD CONSTRAINT `fk_prt_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE ON UPDATE CASCADE;
 
 --
 -- Các ràng buộc cho bảng `payments`

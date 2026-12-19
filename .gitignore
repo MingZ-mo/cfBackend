@@ -1,7 +1,36 @@
+# =============================================
+# cfBackend .gitignore
+# =============================================
 
-.github/
+# Dependencies
+node_modules/
 src/node_modules/
- *.md
 
+# Environment variables — NEVER commit
 .env
+.env.*
+!.env.example
 src/.env
+
+# Build / cache
+dist/
+.cache/
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+
+# OS / Editor
+.DS_Store
+.vscode/*
+!.vscode/extensions.json
+.idea
+
+# Backup / rác
+*.old
+*.bak
+*.backup
+
+# GitHub folder (optional — keep if needed)
+# .github/
